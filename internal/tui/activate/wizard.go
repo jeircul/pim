@@ -1,12 +1,14 @@
 package activate
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/jeircul/pim/internal/azure"
+	"github.com/jeircul/pim/internal/resolve"
 	"github.com/jeircul/pim/internal/state"
 	"github.com/jeircul/pim/internal/tui/styles"
 )
@@ -42,7 +44,7 @@ type Deps struct {
 	LoadActive       func() ([]azure.ActiveAssignment, error)
 	LoadSubs         func(mgID string) ([]azure.ManagementGroup, []azure.Subscription, error)
 	LoadRGs          func(subID string) ([]azure.ResourceGroup, error)
-	Activate         func(role azure.Role, principalID, justification string, minutes int, targetScope string) (string, error)
+	Activate         func(role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error)
 	EligibilityScope string
 	ScheduleID       string
 }
@@ -131,12 +133,12 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 		return w.startOptions()
 
 	case ScopeTreeDoneMsg:
-		for _, scope := range msg.Scopes {
-			w.items = append(w.items, activationItem{
-				role:        msg.Role,
-				targetScope: scope,
-			})
+		items, err := resolvePicks(msg.Role, msg.Scopes)
+		if err != nil {
+			w.scopeTree = w.scopeTree.withNotice(err)
+			return w, nil
 		}
+		w.items = append(w.items, items...)
 		if len(w.scopeQueue) > 0 {
 			w.scopeQueue = w.scopeQueue[1:]
 		}
@@ -207,7 +209,34 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 	return w, cmd
 }
 
-// handleBack navigates one step back or cancels the wizard.
+// resolvePicks checks the scopes picked in the tree of role with the resolver. A
+// management group skips it: a child group path does not show its parent, but the
+// tree lists only groups under role.
+func resolvePicks(role azure.Role, scopes []string) ([]activationItem, error) {
+	var items []activationItem
+	var rest []string
+	for _, scope := range scopes {
+		if azure.IsManagementGroupScope(scope) {
+			items = append(items, activationItem{role: role, targetScope: scope})
+			continue
+		}
+		rest = append(rest, scope)
+	}
+	if len(rest) == 0 {
+		return items, nil
+	}
+	targets, err := resolve.Resolve(context.Background(), []azure.Role{role}, resolve.Request{Roles: []string{role.RoleName}, Scopes: rest}, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range targets {
+		items = append(items, activationItem{role: t.Role, targetScope: t.Scope})
+	}
+	return items, nil
+}
+
+// handleBack navigates one step back or cancels the wizard. It does nothing
+// after submission, because leaving would drop the results and allow a second submit.
 func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 	switch w.step {
 	case stepRoleList:
@@ -225,6 +254,9 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 		w.step = stepRoleList
 		return w, nil
 	case stepConfirm:
+		if w.confirm.submitted {
+			return w, nil
+		}
 		w.step = stepOptions
 		return w, w.options.Init()
 	}
@@ -233,7 +265,7 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 
 // handleAutoConfirm executes the --yes submission on the confirm step.
 func (w Wizard) handleAutoConfirm() (Wizard, tea.Cmd) {
-	if w.step != stepConfirm {
+	if w.step != stepConfirm || w.confirm.submitted {
 		return w, nil
 	}
 	w.confirm.submitted = true
@@ -370,6 +402,8 @@ func (w Wizard) startConfirm(minutes int, justification string) (Wizard, tea.Cmd
 		w.deps.PrincipalID,
 		w.deps.Activate,
 	)
+	w.confirm.width = w.width
+	w.confirm.height = w.height
 	w.step = stepConfirm
 
 	// --yes: auto-submit immediately via a typed message so Confirm.Update handles it.

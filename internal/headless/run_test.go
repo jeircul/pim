@@ -24,7 +24,7 @@ type mockClient struct {
 	eligible      []azure.Role
 	eligibleErr   error
 	activateErr   error
-	activateScope string
+	refuseRG      bool
 	activated     []string
 	deactivateErr error
 	mgSubs        map[string][]azure.Subscription
@@ -51,11 +51,14 @@ func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalI
 	if m.activateErr != nil {
 		return nil, m.activateErr
 	}
-	scope := m.activateScope
-	if scope == "" {
-		scope = targetScope
+	if m.refuseRG && azure.IsResourceGroupScope(targetScope) {
+		return nil, &azure.WidenRequiredError{
+			Requested: targetScope,
+			Wider:     "/subscriptions/" + azure.SubscriptionIDFromScope(targetScope),
+			Err:       &azure.APIError{StatusCode: 403, Code: "AuthorizationFailed", Message: "refused"},
+		}
 	}
-	return &azure.ScheduleResponse{EffectiveScope: scope}, nil
+	return &azure.ScheduleResponse{}, nil
 }
 
 func (m *mockClient) DeactivateRole(_ context.Context, assignment azure.ActiveAssignment, principalID string) (*azure.ScheduleResponse, error) {
@@ -557,52 +560,69 @@ func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
 	}
 }
 
-// Azure rejects RG-scope activation and the client silently retries at
-// subscription scope. The broader scope must be what gets reported and stored,
-// otherwise the user is told they hold less privilege than they actually do.
-func TestRunActivateReportsEffectiveScopeAfterFallback(t *testing.T) {
+func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
+	const rg = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/my-rg"
 	user := &azure.User{ID: "uid-1"}
-	rgScope := "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/my-rg"
-	subScope := "/subscriptions/00000000-0000-0000-0000-000000000000"
+	tests := []struct {
+		name          string
+		allowWiden    bool
+		refuseRG      bool
+		wantActivated []string
+		wantRecorded  []string
+		wantOut       string
+		wantStderr    string
+		wantErr       string
+	}{
+		{name: "refused", refuseRG: true, wantActivated: []string{rg}, wantStderr: "activate Reader@" + rg, wantErr: "rerun with --allow-widen"},
+		{name: "refused, --allow-widen", allowWiden: true, refuseRG: true, wantActivated: []string{rg, testSub}, wantRecorded: []string{testSub},
+			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n"},
+		{name: "accepted, --allow-widen", allowWiden: true, wantActivated: []string{rg}, wantRecorded: []string{rg},
+			wantOut: "Activated: Reader @ " + rg + " for 1h\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, app.Config{
+				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{rg}, TimeStr: "1h", Justification: "test",
+				Yes: true, AllowWiden: tc.allowWiden,
+			})
+			client := &mockClient{user: user, eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")}, refuseRG: tc.refuseRG}
 
-	cfg := app.Config{
-		Command:       app.CmdActivate,
-		Roles:         []string{"Contributor"},
-		Scopes:        []string{rgScope},
-		TimeStr:       "1h",
-		Justification: "need access",
-	}
-	client := &mockClient{
-		user: user,
-		eligible: []azure.Role{{
-			RoleName:              "Contributor",
-			Scope:                 rgScope,
-			RoleDefinitionID:      "rd-1",
-			EligibilityScheduleID: "/sched/1",
-		}},
-		activateScope: subScope,
-	}
+			var out string
+			var err error
+			stderr, _ := captureOutput(t, func(w io.Writer) error {
+				orig := os.Stderr
+				os.Stderr = w.(*os.File)
+				defer func() { os.Stderr = orig }()
+				out, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, user, w) })
+				return nil
+			})
 
-	a := newTestApp(t, cfg)
-	out, err := captureOutput(t, func(w io.Writer) error {
-		return runActivate(context.Background(), a, client, user, w)
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	// Substring checks are useless here: the RG path contains the subscription
-	// path as a prefix. Assert the whole rendered line instead.
-	wantLine := "Activated: Contributor @ " + subScope + " for 1h"
-	if !strings.Contains(out, wantLine) {
-		t.Errorf("stdout %q does not contain %q", out, wantLine)
-	}
-
-	recents := a.Store.RecentActivations()
-	if len(recents) != 1 {
-		t.Fatalf("got %d recent activations, want 1", len(recents))
-	}
-	if recents[0].Scope != subScope {
-		t.Errorf("recorded scope = %q, want effective scope %q", recents[0].Scope, subScope)
+			if !slices.Equal(client.activated, tc.wantActivated) {
+				t.Errorf("activated %q, want %q", client.activated, tc.wantActivated)
+			}
+			var recorded []string
+			for _, r := range a.Store.RecentActivations() {
+				recorded = append(recorded, r.Scope)
+			}
+			if !slices.Equal(recorded, tc.wantRecorded) {
+				t.Errorf("recorded %q, want %q", recorded, tc.wantRecorded)
+			}
+			if out != tc.wantOut {
+				t.Errorf("stdout = %q, want %q", out, tc.wantOut)
+			}
+			if !strings.HasPrefix(stderr, tc.wantStderr) || (tc.wantStderr == "" && stderr != "") {
+				t.Errorf("stderr = %q, want %q", stderr, tc.wantStderr)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			var widen *azure.WidenRequiredError
+			if !errors.As(err, &widen) || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error = %v, want a WidenRequiredError with %q", err, tc.wantErr)
+			}
+		})
 	}
 }

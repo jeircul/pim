@@ -26,17 +26,20 @@ func newTestApp(t *testing.T, cfg app.Config) AppModel {
 	return m
 }
 
-func TestWizardDepsEntryWinsOverFlags(t *testing.T) {
-	cfg := app.Config{Roles: []string{"Owner"}, Scopes: []string{"my-mgmt-group"}}
+func TestWizardDepsEntryReplacesFlags(t *testing.T) {
+	cfg := app.Config{Roles: []string{"Owner"}, Scopes: []string{"my-mgmt-group"}, TimeStr: "8h", Justification: "flag"}
 	tests := []struct {
-		name       string
-		fav        *state.Favorite
-		wantRoles  []string
-		wantScopes []string
+		name         string
+		fav          *state.Favorite
+		wantRoles    []string
+		wantScopes   []string
+		wantTime     string
+		wantJustific string
 	}{
-		{"no entry", nil, cfg.Roles, cfg.Scopes},
-		{"entry with role and scope", &state.Favorite{Role: "Reader", Scope: sub0}, []string{"Reader"}, []string{sub0}},
-		{"entry without scope", &state.Favorite{Role: "Reader"}, []string{"Reader"}, cfg.Scopes},
+		{"no entry", nil, cfg.Roles, cfg.Scopes, "8h", "flag"},
+		{"complete entry", &state.Favorite{Role: "Reader", Scope: sub0, Duration: "1h", Justification: "entry"},
+			[]string{"Reader"}, []string{sub0}, "1h", "entry"},
+		{"entry with only a role", &state.Favorite{Role: "Reader"}, []string{"Reader"}, nil, "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,6 +51,9 @@ func TestWizardDepsEntryWinsOverFlags(t *testing.T) {
 			if !slices.Equal(deps.ScopeFilter, tc.wantScopes) {
 				t.Errorf("ScopeFilter = %q, want %q", deps.ScopeFilter, tc.wantScopes)
 			}
+			if deps.TimeStr != tc.wantTime || deps.Justific != tc.wantJustific {
+				t.Errorf("TimeStr, Justific = %q, %q; want %q, %q", deps.TimeStr, deps.Justific, tc.wantTime, tc.wantJustific)
+			}
 		})
 	}
 }
@@ -58,8 +64,11 @@ func TestWizardFailure(t *testing.T) {
 		m.screen = ScreenActivate
 		m.favoritePending = favorite
 
-		next, _ := m.Update(activate.WizardFailedMsg{Err: errors.New("no target")})
+		next, cmd := m.Update(activate.WizardFailedMsg{Err: errors.New("no target")})
 		m = next.(AppModel)
+		if quits := cmd != nil; quits == favorite || quits != (m.exitErr != nil) || quits != strings.Contains(m.exitSummary, "no target") {
+			t.Errorf("favorite %v: quits = %v, exitErr = %v, exitSummary = %q", favorite, quits, m.exitErr, m.exitSummary)
+		}
 
 		want := ScreenActivate
 		if favorite {

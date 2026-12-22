@@ -21,7 +21,13 @@ const errCodePendingRequest = "PendingRoleAssignmentRequest"
 // is already active at the target scope.
 const errCodeAssignmentExists = "RoleAssignmentExists"
 
-// ActivateRole submits an activation or extension request.
+// errCodeInsufficientPermissions is the Azure PIM error code returned when the
+// requestor has no access at the target scope.
+const errCodeInsufficientPermissions = "InsufficientPermissions"
+
+// ActivateRole submits an activation or extension request at targetScope only.
+// It returns a *WidenRequiredError when Azure refuses a resource group or a
+// resource in one.
 func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justification string, minutes int, targetScope string) (*ScheduleResponse, error) {
 	tok, err := c.armToken(ctx)
 	if err != nil {
@@ -77,65 +83,23 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == 400 &&
 			(strings.EqualFold(apiErr.Code, errCodePendingRequest) || strings.EqualFold(apiErr.Code, errCodeAssignmentExists)) {
-			return &ScheduleResponse{EffectiveScope: scopePath}, nil
+			return &ScheduleResponse{}, nil
 		}
 		if IsResourceGroupScope(scopePath) && errors.As(err, &apiErr) &&
-			(apiErr.StatusCode == 403 || strings.EqualFold(apiErr.Code, "AuthorizationFailed")) {
-			return c.activateAtSubscriptionScope(ctx, req, scopePath, err)
+			(IsSubscriptionScope(role.Scope) || IsManagementGroupScope(role.Scope)) &&
+			(strings.EqualFold(apiErr.Code, "AuthorizationFailed") ||
+				strings.EqualFold(apiErr.Code, errCodeInsufficientPermissions)) {
+			return nil, &WidenRequiredError{
+				Requested: scopePath,
+				Wider:     "/subscriptions/" + SubscriptionIDFromScope(scopePath),
+				Err:       err,
+			}
 		}
 		return nil, fmt.Errorf("submit activation: %w", err)
 	}
 	defer resp.Body.Close()
 
-	sched, err := decodeScheduleResponse(resp.Body, "decode response")
-	if err != nil {
-		return nil, err
-	}
-	sched.EffectiveScope = scopePath
-	return sched, nil
-}
-
-// activateAtSubscriptionScope retries an activation request at subscription scope
-// when the RG-scope PUT fails with 403. Azure requires resourceGroups/read at the
-// target RG before it will process PIM requests there — a chicken-and-egg that makes
-// RG-scope activation impossible without a pre-existing assignment.
-func (c *Client) activateAtSubscriptionScope(ctx context.Context, req ScheduleRequest, rgScope string, rgErr error) (*ScheduleResponse, error) {
-	tok, err := c.armToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	subID := SubscriptionIDFromScope(rgScope)
-	if subID == "" {
-		return nil, fmt.Errorf("submit activation: cannot determine subscription from RG scope %s", rgScope)
-	}
-	subScope := "/subscriptions/" + subID
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal fallback request: %w", err)
-	}
-
-	requestID := uuid.New().String()
-	reqURL := fmt.Sprintf("%s%s/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/%s?api-version=%s",
-		armEndpoint, subScope, requestID, apiVersion)
-
-	resp, err := c.doRequest(ctx, http.MethodPut, reqURL, tok, body)
-	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == 400 &&
-			(strings.EqualFold(apiErr.Code, errCodePendingRequest) || strings.EqualFold(apiErr.Code, errCodeAssignmentExists)) {
-			return &ScheduleResponse{EffectiveScope: subScope}, nil
-		}
-		return nil, fmt.Errorf("submit activation at %s (and fallback to subscription %s): %w", rgScope, subScope, errors.Join(rgErr, err))
-	}
-	defer resp.Body.Close()
-
-	sched, err := decodeScheduleResponse(resp.Body, "decode fallback response")
-	if err != nil {
-		return nil, err
-	}
-	sched.EffectiveScope = subScope
-	return sched, nil
+	return decodeScheduleResponse(resp.Body, "decode response")
 }
 
 // DeactivateRole submits a role deactivation request.
@@ -170,12 +134,7 @@ func (c *Client) DeactivateRole(ctx context.Context, assignment ActiveAssignment
 	}
 	defer resp.Body.Close()
 
-	sched, err := decodeScheduleResponse(resp.Body, "decode response")
-	if err != nil {
-		return nil, err
-	}
-	sched.EffectiveScope = assignment.Scope
-	return sched, nil
+	return decodeScheduleResponse(resp.Body, "decode response")
 }
 
 func decodeScheduleResponse(r io.Reader, context string) (*ScheduleResponse, error) {

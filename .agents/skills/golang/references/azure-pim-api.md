@@ -164,10 +164,9 @@ HTTP 400 or HTTP 403 at the child scope.
 not returned. Always use the tenant-wide `roleEligibilitySchedules?$filter=asTarget()` call
 and pass the resulting `id` through unchanged.
 
-> **Limitation**: RG-scope activation fails with HTTP 403 for MG-inherited eligibilities
-> when the user lacks `resourceGroups/read` at the target RG — a chicken-and-egg since that
-> permission is only granted after activation. The client automatically falls back to
-> subscription scope. See section 8.
+> **Limitation**: Azure refuses activation at an RG when the user lacks
+> `resourceGroups/read` there. That permission comes only with the activation. The client
+> returns `*WidenRequiredError` and never changes the scope. See section 8.
 
 ---
 
@@ -240,53 +239,37 @@ graphEndpoint                     = "https://graph.microsoft.com/v1.0"
 
 ---
 
-## 8. RG-scope activation limitation and subscription fallback
+## 8. RG-scope activation limitation and `WidenRequiredError`
 
-Azure enforces `Microsoft.Resources/subscriptions/resourceGroups/read` at the target RG
-scope **before** processing any PIM `roleAssignmentScheduleRequests` PUT. Since that
-permission is only granted after activation, RG-scope activation of MG-inherited
-eligibilities is impossible without a pre-existing assignment.
+Azure checks access at the target RG scope **before** it processes a PIM
+`roleAssignmentScheduleRequests` PUT. The user gets that access only from the activation, so
+RG-scope activation fails without a pre-existing assignment.
 
 ### Symptoms
 
-| Request | Response | Meaning |
+| Eligibility | Request | Response |
 |---|---|---|
-| PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 403 AuthorizationFailed** | Azure scope pre-check fails |
-| GET `{rgScope}/…/roleAssignmentSchedules` | **HTTP 400/500** | No read access; `isRoleActiveAt` swallows both as "not active" — expected |
-| PUT any scope | **HTTP 400 PendingRoleAssignmentRequest** | An activation request is already pending; treat as success-equivalent |
+| Management group | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 403 `AuthorizationFailed`** for action `Microsoft.Resources/subscriptions/resourceGroups/read` |
+| Subscription | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 400 `InsufficientPermissions`**: "The requestor ... does not have permissions for this request" (live test, 2026-12-22) |
+| Subscription | the same PUT, RG does not exist | **HTTP 404 `ResourceGroupNotFound`** (control for the live test) |
+| Any | GET `{rgScope}/…/roleAssignmentSchedules` | **HTTP 400/500**: no read access; `isRoleActiveAt` treats both as "not active" |
+| Any | PUT any scope | **HTTP 400 `PendingRoleAssignmentRequest`**: a request is already pending; treat as success |
 
-### Fallback pattern (implemented in `ActivateRole`)
+### Behaviour of `ActivateRole`
 
-When the RG-scope PUT returns HTTP 403 `AuthorizationFailed`, `ActivateRole` automatically
-retries at the parent subscription scope:
+On `AuthorizationFailed` or `InsufficientPermissions` at an RG or a resource in one, for a
+subscription or MG eligibility, `ActivateRole` returns `*WidenRequiredError{Requested, Wider, Err}`.
+Another error code (for example a 403 `RequestDisallowedByPolicy`) or an RG or resource
+eligibility returns a plain error. It sends one PUT and never changes the scope. `Wider` is the
+subscription that holds `Requested`.
 
-```
-1. Detect:  IsResourceGroupScope(scopePath) && isAuthorizationError(err)
-2. Extract: subID := SubscriptionIDFromScope(rgScope)
-3. Retry:   PUT /subscriptions/{subID}/providers/Microsoft.Authorization/
-               roleAssignmentScheduleRequests/{new-uuid}
-```
+The same request body, with the same `linkedRoleEligibilityScheduleId`, works at `Wider`, because
+the eligibility covers the subscription. That
+grants the role on the whole subscription, so only the user may choose it:
 
-The retry uses the same request body — in particular the same MG-level
-`linkedRoleEligibilityScheduleId`. Azure accepts this and activates the role at
-subscription scope rather than the narrower RG.
-
-### Confirmed via curl (example-subscription / my-rg)
-
-```bash
-# RG scope → 403
-curl -X PUT ".../resourceGroups/my-rg/providers/Microsoft.Authorization/
-  roleAssignmentScheduleRequests/{uuid}?api-version=2020-10-01" ...
-# {"error":{"code":"AuthorizationFailed","message":"does not have authorization to
-#  perform action 'Microsoft.Resources/subscriptions/resourceGroups/read' ..."}}
-# HTTP 403
-
-# Subscription scope → 201
-curl -X PUT ".../subscriptions/30cfbf5f-.../providers/Microsoft.Authorization/
-  roleAssignmentScheduleRequests/{uuid}?api-version=2020-10-01" ...
-# {"properties":{"status":"Provisioned",...}}
-# HTTP 201
-```
+- headless: `--allow-widen` calls `ActivateRole` again at `Wider`;
+- TUI: the confirm step asks y/N, and only `y` calls `ActivateRole` again at `Wider`. `--yes` does
+  not answer it.
 
 ### What was tried and did NOT work
 

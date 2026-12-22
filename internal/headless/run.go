@@ -150,7 +150,16 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 	var lastErr error
 	for _, target := range targets {
 		scope := target.Scope
-		resp, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+		_, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+		var widen *azure.WidenRequiredError
+		if errors.As(err, &widen) {
+			if cfg.AllowWiden {
+				scope = widen.Wider
+				_, err = client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+			} else {
+				err = fmt.Errorf("%w; to activate the whole subscription, rerun with --allow-widen", err)
+			}
+		}
 		if err != nil {
 			if target.Trusted && isCoverageError(err) {
 				err = fmt.Errorf("subscription not confirmed under management group %s, check with pim search: %w",
@@ -160,19 +169,14 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 			lastErr = err
 			continue
 		}
-		effective := scope
-		if resp != nil && resp.EffectiveScope != "" {
-			effective = resp.EffectiveScope
+		if widen != nil {
+			fmt.Fprintf(os.Stderr, "widened: requested %s, activated at %s\n", widen.Requested, scope)
 		}
-		if effective != scope {
-			fmt.Fprintf(os.Stderr, "note: %s could not be activated at %s; Azure granted it at %s instead\n",
-				target.Role.RoleName, scope, effective)
-		}
-		fmt.Fprintf(out, "Activated: %s @ %s for %s\n", target.Role.RoleName, effective, timeStr)
+		fmt.Fprintf(out, "Activated: %s @ %s for %s\n", target.Role.RoleName, scope, timeStr)
 		a.Store.AddRecentActivation(state.RecentActivation{
 			Role:             target.Role.RoleName,
-			Scope:            effective,
-			ScopeDisplay:     azure.DefaultScopeDisplay(effective, ""),
+			Scope:            scope,
+			ScopeDisplay:     azure.DefaultScopeDisplay(scope, ""),
 			EligibilityScope: target.Role.Scope,
 			ScheduleID:       target.Role.EligibilityScheduleID,
 			Duration:         timeStr,

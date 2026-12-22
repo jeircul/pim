@@ -40,6 +40,9 @@ type Config struct {
 	TimeStr       string
 	Justification string
 	Yes           bool
+	// AllowWiden lets headless activate use the whole subscription when Azure
+	// refuses a resource group or a resource in one.
+	AllowWiden bool
 
 	// Output
 	Output OutputFormat
@@ -105,6 +108,7 @@ func Parse(args []string) (Config, error) {
 	fs.BoolVar(&cfg.Yes, "yes", false, "skip confirmation prompt")
 	fs.BoolVar(&cfg.Yes, "y", false, "skip confirmation (shorthand)")
 	fs.BoolVar(&cfg.Headless, "headless", false, "non-TUI mode; exit with code 0/1")
+	fs.BoolVar(&cfg.AllowWiden, "allow-widen", false, "activate at the whole subscription when Azure refuses a resource group (activate --headless only)")
 
 	var outStr string
 	fs.StringVar(&outStr, "output", "table", "output format: table | json | toml")
@@ -151,6 +155,10 @@ func Parse(args []string) (Config, error) {
 
 	if cfg.Command != CmdSearch && cfg.MGFilter != "" {
 		return cfg, fmt.Errorf("--mg is only valid for the search command")
+	}
+
+	if cfg.AllowWiden && (cfg.Command != CmdActivate || !cfg.Headless) {
+		return cfg, fmt.Errorf("--allow-widen is only valid for activate --headless; the TUI asks before it widens a scope")
 	}
 
 	return cfg, nil
@@ -201,6 +209,7 @@ Activation flags:
   --justification, -j   justification text
   --yes, -y             skip confirmation prompt
   --headless            non-TUI mode (for scripting)
+  --allow-widen         activate at the whole subscription when Azure refuses a resource group (headless only)
   --output, -o          table | json | toml (headless only)
 `)
 }

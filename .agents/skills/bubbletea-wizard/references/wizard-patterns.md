@@ -111,12 +111,12 @@ a stale message from a previous wizard run causing a panic on an empty `w.confir
 
 ```go
 case ScopeTreeDoneMsg:
-    for _, scope := range msg.Scopes {
-        w.items = append(w.items, activationItem{
-            role:        msg.Role,
-            targetScope: scope,
-        })
+    items, err := resolvePicks(msg.Role, msg.Scopes)
+    if err != nil {
+        w.scopeTree = w.scopeTree.withNotice(err)
+        return w, nil
     }
+    w.items = append(w.items, items...)
     if len(w.scopeQueue) > 0 {
         w.scopeQueue = w.scopeQueue[1:]
     }
@@ -169,6 +169,9 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
         w.step = stepRoleList
         return w, nil
     case stepConfirm:
+        if w.confirm.submitted {
+            return w, nil
+        }
         w.step = stepOptions
         return w, w.options.Init()
     }

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 )
 
@@ -200,5 +201,29 @@ func TestMGFlagRejectedOutsideSearch(t *testing.T) {
 
 	if _, err := Parse([]string{"search", "--mg", "my-mgmt-group"}); err != nil {
 		t.Errorf("Parse(search --mg) unexpected error: %v", err)
+	}
+}
+
+func TestAllowWidenNeedsHeadlessActivate(t *testing.T) {
+	for _, args := range [][]string{
+		{"--allow-widen"},
+		{"--headless", "--allow-widen"},
+		{"activate", "--allow-widen"},
+		{"deactivate", "--headless", "--allow-widen"},
+		{"status", "--headless", "--allow-widen"},
+		{"search", "--headless", "--allow-widen"},
+	} {
+		if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "--allow-widen is only valid") {
+			t.Errorf("Parse(%v) error = %v, want a refused --allow-widen", args, err)
+		}
+	}
+
+	cfg, err := Parse([]string{"activate", "--headless", "--allow-widen"})
+	if err != nil || !cfg.AllowWiden {
+		t.Errorf("Parse(activate --headless --allow-widen) = %v, %v; want AllowWiden", cfg.AllowWiden, err)
+	}
+	cfg, err = Parse([]string{"activate", "--headless", "--yes"})
+	if err != nil || cfg.AllowWiden {
+		t.Errorf("Parse(activate --headless --yes) = %v, %v; want no AllowWiden", cfg.AllowWiden, err)
 	}
 }
