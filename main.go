@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"github.com/jeircul/pim/internal/app"
-	"github.com/jeircul/pim/internal/azure"
 	"github.com/jeircul/pim/internal/completion"
 	"github.com/jeircul/pim/internal/headless"
 	"github.com/jeircul/pim/internal/tui"
@@ -19,10 +18,6 @@ var Version = "dev"
 
 func main() {
 	if err := run(); err != nil {
-		if errors.Is(err, azure.ErrUserCancelled) {
-			fmt.Fprintln(os.Stderr, "cancelled")
-			os.Exit(130)
-		}
 		if errors.Is(err, tui.ErrSilent) {
 			os.Exit(1)
 		}
