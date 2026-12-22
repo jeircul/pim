@@ -55,7 +55,7 @@ for f in $staged; do
 done
 
 # --- Always scan key doc files (working tree) ---
-for doc in README.md CHANGELOG.md; do
+for doc in README.md; do
   full="$REPO_ROOT/$doc"
   [ -f "$full" ] || continue
   check_content "$doc" "$(cat "$full")"

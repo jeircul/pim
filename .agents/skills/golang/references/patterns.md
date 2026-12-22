@@ -221,7 +221,7 @@ type Favorite struct {
     Key      int    `toml:"key"`
 }
 // Zero-value fields are omitted by BurntSushi/toml automatically for pointers/slices.
-// For scalars, use omitzero (Go 1.26) when zero should be omitted.
+// For scalars, use omitzero when zero should be omitted.
 ```
 
 ---
