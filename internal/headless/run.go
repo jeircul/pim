@@ -137,6 +137,7 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID 
 	if err != nil {
 		return err
 	}
+	duration := azure.HumanDuration(minutes)
 
 	progressf(os.Stderr, "loading eligible roles")
 	roles, err := client.GetEligibleRoles(ctx)
@@ -176,7 +177,7 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID 
 		if widen != nil {
 			fmt.Fprintf(os.Stderr, "widened: requested %s, %s at %s\n", widen.Requested, outcome, scope)
 		}
-		fmt.Fprintln(out, outcomeLine(outcome, target.Role.RoleName, scope, timeStr))
+		fmt.Fprintln(out, outcomeLine(outcome, target.Role.RoleName, scope, duration))
 		if !outcome.Granted() {
 			continue
 		}
@@ -187,7 +188,7 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID 
 			ScopeDisplay:     azure.DefaultScopeDisplay(scope, ""),
 			EligibilityScope: target.Role.Scope,
 			ScheduleID:       target.Role.EligibilityScheduleID,
-			Duration:         timeStr,
+			Duration:         duration,
 			Justification:    cfg.Justification,
 			ActivatedAt:      time.Now(),
 		})

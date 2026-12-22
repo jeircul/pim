@@ -5,25 +5,28 @@ import (
 	"testing"
 )
 
-func TestClampMinutes(t *testing.T) {
+func TestRoundMinutes(t *testing.T) {
 	tests := []struct {
 		name  string
-		input int
+		input float64
 		want  int
 	}{
-		{"below min", 0, 30},
+		{"zero", 0, 0},
+		{"below min", 29.9, 0},
 		{"at min", 30, 30},
 		{"round down", 40, 30},
 		{"round up", 50, 60},
 		{"normal", 120, 120},
-		{"at max", 480, 480},
-		{"above max", 600, 480},
-		{"negative", -5, 30},
+		{"above eight hours", 600, 600},
+		{"at max", 1440, 1440},
+		{"above max", 1441, 0},
+		{"negative", -60, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ClampMinutes(tt.input); got != tt.want {
-				t.Errorf("ClampMinutes(%d) = %d; want %d", tt.input, got, tt.want)
+			got, err := roundMinutes(tt.input)
+			if got != tt.want || (err != nil) != (tt.want == 0) {
+				t.Errorf("roundMinutes(%v) = %d, %v; want %d", tt.input, got, err, tt.want)
 			}
 		})
 	}
@@ -120,6 +123,7 @@ func TestHumanDurationRoundTrip(t *testing.T) {
 		{60, "1h"},
 		{90, "1h30m"},
 		{480, "8h"},
+		{1440, "24h"},
 	}
 	for _, tc := range tests {
 		got := HumanDuration(tc.minutes)
@@ -148,9 +152,16 @@ func TestParseDurationMinutes(t *testing.T) {
 		{"float hours", "1.5h", 90, false},
 		{"float half hour", "0.5h", 30, false},
 		{"two hours", "2h", 120, false},
-		{"eight hours max", "8h", 480, false},
-		{"over max clamped", "9h", 480, false},
-		{"below min clamped", "10m", 30, false},
+		{"twelve hours", "12h", 720, false},
+		{"max", "24h", 1440, false},
+		{"rounded up", "45m", 60, false},
+		{"over max", "25h", 0, true},
+		{"just over max", "24h1m", 0, true},
+		{"below min", "10m", 0, true},
+		{"integer overflow", "307445734561825861h", 0, true},
+		{"not a number", "nanh", 0, true},
+		{"infinite", "infh", 0, true},
+		{"negative part", "2h-30m", 0, true},
 		{"iso minutes", "PT30M", 30, false},
 		{"iso hours", "PT1H", 60, false},
 		{"iso combined", "PT1H30M", 90, false},

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/jeircul/pim/internal/azure"
+	"github.com/jeircul/pim/internal/resolve"
 	"github.com/jeircul/pim/internal/state"
 	"github.com/jeircul/pim/internal/tui/styles"
 )
@@ -152,6 +153,27 @@ func TestAutoSubmitActivatesOnlyTheNamedScope(t *testing.T) {
 				t.Errorf("step = %d, want the role list", run.step)
 			}
 		})
+	}
+}
+
+func TestTimeOutsideTheGridStaysSelected(t *testing.T) {
+	run := startWizard(t, Deps{RoleFilter: []string{"Reader"}, ScopeFilter: []string{sub0}, TimeStr: "12h"},
+		eligible("Reader", sub0, "my-subscription"))
+	if view := run.View(); !strings.Contains(view, "● 12h") {
+		t.Errorf("view does not select 12h:\n%s", view)
+	}
+}
+
+func TestAutoSubmitFailsOnAnInvalidDuration(t *testing.T) {
+	deps := submitDeps("Reader", sub0)
+	deps.TimeStr = "25h"
+	w := newWizard(t, deps).Wizard
+	_, cmd := w.Update(RoleListResolvedMsg{Targets: []resolve.Target{{Role: eligible("Reader", sub0, "my-subscription"), Scope: sub0}}})
+	if cmd == nil {
+		t.Fatal("no command, want WizardFailedMsg")
+	}
+	if msg, ok := cmd().(WizardFailedMsg); !ok || !strings.Contains(msg.Err.Error(), "out of range") {
+		t.Errorf("message = %#v, want WizardFailedMsg with a range error", msg)
 	}
 }
 

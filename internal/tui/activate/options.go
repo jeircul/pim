@@ -1,10 +1,12 @@
 package activate
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/jeircul/pim/internal/azure"
 	"github.com/jeircul/pim/internal/tui/components"
 	"github.com/jeircul/pim/internal/tui/styles"
 )
@@ -15,10 +17,12 @@ type OptionsDoneMsg struct {
 	Justification string
 }
 
-var durationChoices = []struct {
+type durationChoice struct {
 	label   string
 	minutes int
-}{
+}
+
+var durationChoices = []durationChoice{
 	{"30m", 30},
 	{"1h", 60},
 	{"1h30", 90},
@@ -41,6 +45,7 @@ var durationChoices = []struct {
 type Options struct {
 	theme         styles.Theme
 	keys          styles.KeyMap
+	choices       []durationChoice
 	durationIdx   int
 	justification string
 	recentJusts   []string
@@ -58,17 +63,15 @@ func NewOptions(
 	recentJusts []string,
 	justification string, // pre-filled from --justification flag
 ) Options {
-	// pick closest duration choice
-	idx := 1 // default 1h
-	for i, d := range durationChoices {
-		if d.minutes == defaultMinutes {
-			idx = i
-			break
-		}
+	choices := slices.Clone(durationChoices)
+	idx, found := slices.BinarySearchFunc(choices, defaultMinutes, func(d durationChoice, minutes int) int { return d.minutes - minutes })
+	if !found {
+		choices = slices.Insert(choices, idx, durationChoice{azure.HumanDuration(defaultMinutes), defaultMinutes})
 	}
 	return Options{
 		theme:         theme,
 		keys:          keys,
+		choices:       choices,
 		durationIdx:   idx,
 		justification: justification,
 		recentJusts:   recentJusts,
@@ -95,7 +98,7 @@ func (m Options) Update(msg tea.Msg) (Options, tea.Cmd) {
 				m.recentCursor = -1
 			case "enter":
 				if m.justification != "" {
-					mins := durationChoices[m.durationIdx].minutes
+					mins := m.choices[m.durationIdx].minutes
 					j := m.justification
 					return m, func() tea.Msg { return OptionsDoneMsg{Minutes: mins, Justification: j} }
 				}
@@ -137,7 +140,7 @@ func (m Options) Update(msg tea.Msg) (Options, tea.Cmd) {
 		case "enter":
 			m.focusJust = true
 		case "right", "l":
-			if m.durationIdx < len(durationChoices)-1 {
+			if m.durationIdx < len(m.choices)-1 {
 				m.durationIdx++
 			}
 		case "left", "h":
@@ -177,15 +180,15 @@ func (m Options) View() string {
 
 	// Duration rows: split choices evenly into two rows
 	sb.WriteString(m.theme.Title.Render("Duration:") + "\n")
-	perRow := (len(durationChoices) + 1) / 2
+	perRow := (len(m.choices) + 1) / 2
 	for row := 0; row < 2; row++ {
 		start := row * perRow
-		end := min(start+perRow, len(durationChoices))
+		end := min(start+perRow, len(m.choices))
 		for i := start; i < end; i++ {
 			if i > start {
 				sb.WriteString("  ")
 			}
-			d := durationChoices[i]
+			d := m.choices[i]
 			if i == m.durationIdx {
 				sb.WriteString(m.theme.TableRowSelected.Render("● " + d.label))
 			} else {

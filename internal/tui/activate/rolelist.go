@@ -26,8 +26,9 @@ type RoleListResolvedMsg struct {
 	Targets []resolve.Target
 }
 
-// WizardFailedMsg is sent when an auto-submit run cannot load the roles, or has
-// filters that name no target. The wizard activates nothing.
+// WizardFailedMsg is sent when an auto-submit run cannot load the roles, has
+// filters that name no target, or has an invalid duration. The wizard activates
+// nothing.
 type WizardFailedMsg struct {
 	Err error
 }

@@ -599,6 +599,20 @@ func captureActivate(t *testing.T, a *app.App, client *mockClient) (stdout, stde
 	return stdout, stderr, err
 }
 
+func TestRunActivatePrintsTheEffectiveDuration(t *testing.T) {
+	a := newTestApp(t, app.Config{
+		Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "45m", Justification: "test",
+	})
+	client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "A")}, outcome: azure.Outcome{Kind: azure.OutcomeActivated}}
+	out, _, err := captureActivate(t, a, client)
+	if want := "Activated: Reader @ " + testSub + " for 1h\n"; err != nil || out != want {
+		t.Errorf("output = %q, %v, want %q", out, err, want)
+	}
+	if recents := a.Store.RecentActivations(); len(recents) != 1 || recents[0].Duration != "1h" {
+		t.Errorf("recents = %+v, want one entry for 1h", recents)
+	}
+}
+
 func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 	const rg = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/my-rg"
 	tests := []struct {
