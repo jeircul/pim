@@ -20,13 +20,7 @@ func Bash(w io.Writer) {
     local search_flags="--output -o --mg --config-dir"
 
     local subcmd=""
-    local i
-    for (( i=1; i < cword; i++ )); do
-        if [[ "${words[i]}" != -* ]]; then
-            subcmd="${words[i]}"
-            break
-        fi
-    done
+    (( cword > 1 )) && [[ "${words[1]}" != -* ]] && subcmd="${words[1]}"
 
     case "$prev" in
         --output|-o)
@@ -58,7 +52,7 @@ func Bash(w io.Writer) {
             "")
                 COMPREPLY=( $(compgen -W "$root_flags" -- "$cur") ) ;;
         esac
-    else
+    elif (( cword == 1 )); then
         COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
 }
@@ -75,10 +69,10 @@ _pim() {
     local context state state_descr line
     typeset -A opt_args
 
-    _arguments \
-        '(- *)'{--version,-V}'[print version]' \
-        '(- *)'{--help,-h}'[show help]' \
-        '--config-dir[override config directory]:dir:_directories' \
+    _arguments -A '-*' \
+        '(- : *)'{--version,-V}'[print version]' \
+        '(- : *)'{--help,-h}'[show help]' \
+        '(- : *)--config-dir[override config directory]:dir:_directories' \
         '1: :->subcmd' \
         '*:: :->args'
 
@@ -154,20 +148,21 @@ func Fish(w io.Writer) {
 	fmt.Fprint(w, `# pim fish completions
 
 set -l commands activate a deactivate deact off d status st s search completion version v help
+set -l first_arg "test (count (commandline -opc)) -eq 1"
 
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a activate   -d "activate roles via TUI wizard"
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a deactivate -d "deactivate active role elevations"
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a status     -d "view active and eligible roles"
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a search     -d "list PIM-eligible subscriptions"
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a completion -d "print shell completion script"
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a version    -d "print version"
-complete -c pim -f -n "not __fish_seen_subcommand_from $commands" \
+complete -c pim -f -n "$first_arg" \
     -a help       -d "show help"
 
 # flags without a subcommand
