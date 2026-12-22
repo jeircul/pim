@@ -63,7 +63,7 @@ buildSearchHits()          ← MG expansion happens here
     │  returns ([]SearchHit, subRoleMap, error)
     │
     ├── filterSearchHits()  ← query string filter
-    ├── filterHitsByMG()    ← --mg filter
+    ├── filterHitsByMG()    ← --mg filter (eligibility MG or physical parent)
     │
     ├── jsonOut()           ← --output json
     ├── tomlFromHits()      ← --output toml  (uses subRoleMap)
@@ -79,6 +79,7 @@ type SearchHit struct {
     ManagementGroup  string   // direct physical parent MG ID (may differ from eligibility MG)
     EligibilityScope string   // first-writer MG ARM path (lossy — one per hit)
     EligibleRoles    []string // role names only — use subRoleMap for full Role objects
+    eligibilityMGs   []string // ID and display name of every MG eligibility; for --mg only
 }
 ```
 
@@ -101,6 +102,17 @@ multiple eligibilities (e.g. both a sub-direct role and an MG-inherited role).
 **This is the canonical way to recover the granting `azure.Role` for any
 (subscription, roleName) pair. Never reconstruct it from `SearchHit` fields
 downstream — see anti-patterns.md.**
+
+## --mg filter contract
+
+`filterHitsByMG` compares the filter with every eligibility MG of a hit (ID and display name) and
+with its physical parent (ID). An exact match on any hit wins over substring matches.
+
+`mgIDsToExpand` runs before the expansion:
+
+- The filter is exactly the ID or display name of an eligible MG: only that MG is expanded. Roles
+  from other MG eligibilities are then not in the result.
+- Any other filter: every eligible MG is expanded, because only the walk finds a child MG.
 
 ## tomlFromHits contract
 

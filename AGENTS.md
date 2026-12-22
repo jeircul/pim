@@ -153,6 +153,11 @@ by hand.
 **MG timeout behaviour:** inaccessible MG nodes are skipped as stderr warnings —
 not fatal. Results are partial but correct for the nodes that responded.
 
+**`--mg` matching:** the filter matches an eligibility MG (ID or display name) or the
+physical parent MG (ID only), exact-first with substring fallback. The exact name of an
+eligible MG expands only that MG, so roles from other MG eligibilities are not in the
+result. Any other filter expands every eligible MG.
+
 **`--mg` is search-only.** `Parse` rejects it on every other subcommand rather
 than accepting and ignoring it. `search` also gets a 10 minute context budget
 (other commands get 2) because MG expansion runs at up to 45s per node.

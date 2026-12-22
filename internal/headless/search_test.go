@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeircul/pim/internal/app"
@@ -17,7 +19,7 @@ type searchMock struct {
 	eligibleRoles []azure.Role
 	mgSubs        map[string][]azure.Subscription
 	mgSubsErr     error
-	mgSubsCalls   int
+	mgSubsCalls   atomic.Int32
 	mgWarnings    map[string][]string
 	mgParents     map[string]map[string]string
 }
@@ -38,7 +40,7 @@ func (m *searchMock) DeactivateRole(_ context.Context, _ azure.ActiveAssignment,
 	return nil, nil
 }
 func (m *searchMock) ListAllSubscriptionsUnderMG(_ context.Context, mgID string) ([]azure.Subscription, map[string]string, []string, error) {
-	m.mgSubsCalls++
+	m.mgSubsCalls.Add(1)
 	if m.mgSubsErr != nil {
 		return nil, nil, nil, m.mgSubsErr
 	}
@@ -359,8 +361,8 @@ func TestRunSearchMGCacheReused(t *testing.T) {
 	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
 		t.Fatal(err)
 	}
-	if mock.mgSubsCalls != 1 {
-		t.Errorf("ListManagementGroupSubscriptions called %d times, want 1", mock.mgSubsCalls)
+	if mock.mgSubsCalls.Load() != 1 {
+		t.Errorf("ListManagementGroupSubscriptions called %d times, want 1", mock.mgSubsCalls.Load())
 	}
 }
 
@@ -628,6 +630,61 @@ func TestRunSearchMGFilterUnion(t *testing.T) {
 	}
 	if !strings.Contains(out, "Sub B") {
 		t.Errorf("expected Sub B in output, got: %s", out)
+	}
+}
+
+func TestRunSearchMGFilterMatchesEligibilityOrPhysicalParent(t *testing.T) {
+	const mgPath = "/providers/Microsoft.Management/managementGroups/"
+	parent := azure.Role{Scope: mgPath + "parent", ScopeDisplay: "My Management Group", RoleName: "Reader"}
+	other := azure.Role{Scope: mgPath + "other-parent", ScopeDisplay: "Other", RoleName: "Reader"}
+	tests := []struct {
+		filter string
+		want   []string
+		calls  int32
+	}{
+		{"parent", []string{"sub-1", "sub-2"}, 1},
+		{"PARENT", []string{"sub-1", "sub-2"}, 1},
+		{"my management group", []string{"sub-1", "sub-2"}, 1},
+		{"management", []string{"sub-1", "sub-2"}, 2},
+		{"child", []string{"sub-1"}, 2},
+		{"chil", []string{"sub-1", "sub-2"}, 2},
+		{"arent", []string{"sub-1", "sub-2", "sub-3"}, 2},
+		{"the-parent-group", nil, 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.filter, func(t *testing.T) {
+			mock := &searchMock{
+				eligibleRoles: []azure.Role{other, parent},
+				mgSubs: map[string][]azure.Subscription{
+					"parent":       {{ID: "sub-1", DisplayName: "Sub 1"}, {ID: "sub-2", DisplayName: "Sub 2"}},
+					"other-parent": {{ID: "sub-3", DisplayName: "Sub 3"}},
+				},
+				mgParents: map[string]map[string]string{
+					"parent":       {"sub-1": "child", "sub-2": "child-b"},
+					"other-parent": {"sub-3": "other-parent"},
+				},
+			}
+			a := makeAppMG(tc.filter)
+			a.Config.Output = app.OutputJSON
+			var buf bytes.Buffer
+			if err := runSearch(t.Context(), a, mock, &buf); err != nil {
+				t.Fatal(err)
+			}
+			var hits []SearchHit
+			if err := json.Unmarshal(buf.Bytes(), &hits); err != nil {
+				t.Fatalf("unmarshal: %v\noutput: %s", err, buf.String())
+			}
+			var got []string
+			for _, h := range hits {
+				got = append(got, h.SubscriptionID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("--mg %q = %q, want %q", tc.filter, got, tc.want)
+			}
+			if mock.mgSubsCalls.Load() != tc.calls {
+				t.Errorf("--mg %q expanded %d management groups, want %d", tc.filter, mock.mgSubsCalls.Load(), tc.calls)
+			}
+		})
 	}
 }
 

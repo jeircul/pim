@@ -20,6 +20,9 @@ type SearchHit struct {
 	ManagementGroup  string   `json:"managementGroup,omitempty"`
 	EligibilityScope string   `json:"eligibilityScope,omitempty"`
 	EligibleRoles    []string `json:"eligibleRoles"`
+	// eligibilityMGs holds the ID and display name of each management group
+	// whose eligibility covers the subscription.
+	eligibilityMGs []string
 }
 
 // runSearch lists PIM-eligible subscriptions, optionally filtered by query.
@@ -108,7 +111,8 @@ type mgExpansionResult struct {
 // Roles for the same subscription are merged into one hit. Warnings from MG
 // expansion (including errors) are written to errOut; a failing MG is skipped
 // rather than aborting the entire search. subToMG provides physical parent MG
-// for direct-subscription-scoped roles.
+// for direct-subscription-scoped roles. mgFilter only limits the expansion (see
+// mgIDsToExpand); filterHitsByMG selects the hits.
 func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, subToMG map[string]string, mgFilter string, errOut io.Writer) ([]SearchHit, map[string]map[string]azure.Role, error) {
 	type acc struct {
 		id               string
@@ -116,6 +120,7 @@ func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, 
 		mg               string
 		eligibilityScope string
 		roles            map[string]struct{}
+		eligibilityMGs   []string
 	}
 	bySub := map[string]*acc{}
 	subRoleMap := map[string]map[string]azure.Role{}
@@ -140,6 +145,9 @@ func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, 
 			a.eligibilityScope = eligibilityScope
 		}
 		a.roles[role.RoleName] = struct{}{}
+		if role.ScopeKind() == azure.ScopeManagementGroup {
+			a.eligibilityMGs = append(a.eligibilityMGs, eligibilityMGNames(role)...)
+		}
 		if _, ok := subRoleMap[key]; !ok {
 			subRoleMap[key] = map[string]azure.Role{}
 		}
@@ -148,27 +156,7 @@ func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, 
 		}
 	}
 
-	// First pass: collect distinct MG IDs that pass mgFilter and need expansion.
-	var mgToExpand []string
-	seenMG := map[string]struct{}{}
-	for _, r := range roles {
-		if r.ScopeKind() != azure.ScopeManagementGroup {
-			continue
-		}
-		mgID := azure.ManagementGroupIDFromScope(r.Scope)
-		if _, ok := seenMG[mgID]; ok {
-			continue
-		}
-		seenMG[mgID] = struct{}{}
-		if mgFilter != "" {
-			f := strings.ToLower(mgFilter)
-			idL := strings.ToLower(mgID)
-			if !strings.Contains(idL, f) && !strings.Contains(f, idL) {
-				continue
-			}
-		}
-		mgToExpand = append(mgToExpand, mgID)
-	}
+	mgToExpand := mgIDsToExpand(roles, mgFilter)
 
 	// Concurrent phase: expand each distinct MG, bounded by mgExpansionWorkers.
 	results := make(map[string]mgExpansionResult, len(mgToExpand))
@@ -248,9 +236,55 @@ func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, 
 			ManagementGroup:  a.mg,
 			EligibilityScope: a.eligibilityScope,
 			EligibleRoles:    names,
+			eligibilityMGs:   a.eligibilityMGs,
 		})
 	}
 	return out, subRoleMap, nil
+}
+
+func eligibilityMGNames(role azure.Role) []string {
+	return []string{azure.ManagementGroupIDFromScope(role.Scope), role.ScopeDisplay}
+}
+
+// mgIDsToExpand returns the distinct management groups to expand. A filter that
+// is exactly the ID or display name of an eligible group needs only that group.
+// Any other filter may name a child group, which only the expansion finds.
+func mgIDsToExpand(roles []azure.Role, filter string) []string {
+	var all, named []string
+	seen := map[string]struct{}{}
+	for _, r := range roles {
+		if r.ScopeKind() != azure.ScopeManagementGroup {
+			continue
+		}
+		mgID := azure.ManagementGroupIDFromScope(r.Scope)
+		if _, ok := seen[mgID]; ok {
+			continue
+		}
+		seen[mgID] = struct{}{}
+		all = append(all, mgID)
+		if exact, _ := matchName(eligibilityMGNames(r), filter); exact {
+			named = append(named, mgID)
+		}
+	}
+	if len(named) > 0 {
+		return named
+	}
+	return all
+}
+
+// matchName reports whether filter equals one of names, and whether it is a
+// substring of one, both without regard to case. A blank name never matches.
+func matchName(names []string, filter string) (exact, partial bool) {
+	f := strings.ToLower(filter)
+	for _, n := range names {
+		lower := strings.ToLower(n)
+		if lower == "" {
+			continue
+		}
+		exact = exact || lower == f
+		partial = partial || strings.Contains(lower, f)
+	}
+	return exact, partial
 }
 
 // favBlock is a single paste-ready favorite entry for --output toml.
@@ -359,24 +393,20 @@ func filterSearchHits(hits []SearchHit, query string) []SearchHit {
 	return sub
 }
 
-// filterHitsByMG applies exact-first / substring-fallback on ManagementGroup.
-// Empty filter returns all hits unchanged. Hits with empty ManagementGroup
-// never match a non-empty filter.
+// filterHitsByMG returns the hits that filter names by an eligibility management
+// group (ID or display name) or by the physical parent (ID). An exact match on
+// any hit wins over substring matches. An empty filter returns all hits.
 func filterHitsByMG(hits []SearchHit, filter string) []SearchHit {
 	if filter == "" {
 		return hits
 	}
-	f := strings.ToLower(filter)
 	var exact, sub []SearchHit
 	for _, h := range hits {
-		mg := strings.ToLower(h.ManagementGroup)
-		if mg == "" {
-			continue
-		}
+		isExact, isPartial := matchName(append([]string{h.ManagementGroup}, h.eligibilityMGs...), filter)
 		switch {
-		case mg == f:
+		case isExact:
 			exact = append(exact, h)
-		case strings.Contains(mg, f):
+		case isPartial:
 			sub = append(sub, h)
 		}
 	}
