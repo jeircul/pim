@@ -3,6 +3,8 @@ package azure
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,9 +24,8 @@ const (
 	apiVersion                       = "2020-10-01"
 	eligibleChildResourcesAPIVersion = "2020-10-01"
 	armHost                          = "management.azure.com"
-	graphHost                        = "graph.microsoft.com"
 	armEndpoint                      = "https://" + armHost
-	graphEndpoint                    = "https://" + graphHost + "/v1.0"
+	armTokenScope                    = armEndpoint + "/.default"
 	httpTimeout                      = 90 * time.Second
 )
 
@@ -119,22 +120,47 @@ func newHTTPClient(rt http.RoundTripper) *http.Client {
 	}
 }
 
-func (c *Client) getToken(ctx context.Context, scope string) (string, error) {
-	tok, err := c.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
+// armToken returns an ARM token, from the in-memory cache while it is valid.
+func (c *Client) armToken(ctx context.Context) (string, error) {
+	tok, err := c.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{armTokenScope}})
 	if err != nil {
-		return "", fmt.Errorf("acquire token for %s: %w", scope, err)
+		return "", fmt.Errorf("acquire token for %s: %w", armTokenScope, err)
 	}
 	return tok.Token, nil
 }
 
-// armToken returns an ARM token, from the in-memory cache while it is valid.
-func (c *Client) armToken(ctx context.Context) (string, error) {
-	return c.getToken(ctx, "https://management.azure.com/.default")
+// PrincipalID returns the object ID of the signed-in account in the tenant of
+// the ARM token. It sends no request.
+func (c *Client) PrincipalID(ctx context.Context) (string, error) {
+	tok, err := c.armToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	return principalIDFromToken(tok)
 }
 
-// graphToken returns a Graph token, from the in-memory cache while it is valid.
-func (c *Client) graphToken(ctx context.Context) (string, error) {
-	return c.getToken(ctx, "https://graph.microsoft.com/.default")
+// principalIDFromToken reads the oid claim without a signature check: the token
+// is the caller's own, and ARM verifies it on every request. Errors never
+// contain the token.
+func principalIDFromToken(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("read access token: not a JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("decode access token payload: %w", err)
+	}
+	var claims struct {
+		OID string `json:"oid"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", fmt.Errorf("parse access token claims: %w", err)
+	}
+	if claims.OID == "" {
+		return "", fmt.Errorf("read access token: no oid claim")
+	}
+	return claims.OID, nil
 }
 
 // doRequest executes an HTTP request and returns the response.
@@ -184,7 +210,7 @@ func (c *Client) doRequest(ctx context.Context, method, reqURL, token string, bo
 }
 
 // checkRequestURL refuses any URL that would carry the bearer token to a host
-// other than ARM or Graph, such as a crafted scope or a hostile nextLink.
+// other than ARM, such as a crafted scope or a hostile nextLink.
 func checkRequestURL(reqURL string) error {
 	u, err := url.Parse(reqURL)
 	if err != nil {
@@ -196,7 +222,7 @@ func checkRequestURL(reqURL string) error {
 	if u.User != nil {
 		return fmt.Errorf("refuse request to host %q: url contains userinfo", u.Host)
 	}
-	if u.Host != armHost && u.Host != graphHost {
+	if u.Host != armHost {
 		return fmt.Errorf("refuse request to host %q: not an allowed Azure endpoint", u.Host)
 	}
 	return nil

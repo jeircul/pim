@@ -22,8 +22,8 @@ type searchMock struct {
 	mgParents     map[string]map[string]string
 }
 
-func (m *searchMock) GetCurrentUser(_ context.Context) (*azure.User, error) {
-	return &azure.User{}, nil
+func (m *searchMock) PrincipalID(_ context.Context) (string, error) {
+	return "", nil
 }
 func (m *searchMock) GetActiveAssignments(_ context.Context) ([]azure.ActiveAssignment, error) {
 	return nil, nil
@@ -59,8 +59,8 @@ type perMGErrorMock struct {
 	errMGs map[string]error
 }
 
-func (m *perMGErrorMock) GetCurrentUser(ctx context.Context) (*azure.User, error) {
-	return m.base.GetCurrentUser(ctx)
+func (m *perMGErrorMock) PrincipalID(ctx context.Context) (string, error) {
+	return m.base.PrincipalID(ctx)
 }
 func (m *perMGErrorMock) GetActiveAssignments(ctx context.Context) ([]azure.ActiveAssignment, error) {
 	return m.base.GetActiveAssignments(ctx)
@@ -741,8 +741,8 @@ type perMGCallMock struct {
 	calls map[string]int
 }
 
-func (m *perMGCallMock) GetCurrentUser(_ context.Context) (*azure.User, error) {
-	return &azure.User{}, nil
+func (m *perMGCallMock) PrincipalID(_ context.Context) (string, error) {
+	return "", nil
 }
 func (m *perMGCallMock) GetActiveAssignments(_ context.Context) ([]azure.ActiveAssignment, error) {
 	return nil, nil

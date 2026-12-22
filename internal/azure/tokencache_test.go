@@ -111,14 +111,18 @@ func TestTokenCacheWaiterStopsOnCancel(t *testing.T) {
 
 func TestActivationRunFetchesOneToken(t *testing.T) {
 	const sub = "/subscriptions/00000000-0000-0000-0000-000000000000"
-	inner := &countingCredential{token: "token", ttl: time.Hour}
+	inner := &countingCredential{token: fakeJWT(`{"oid":"p"}`), ttl: time.Hour}
 	c := newTestClientWith(t, inner, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"properties":{"status":"Provisioned"}}`)
 	}))
+	pid, err := c.PrincipalID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.GetEligibleRoles(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.ActivateRole(t.Context(), Role{Scope: sub}, "p", "j", 60, sub); err != nil {
+	if _, err := c.ActivateRole(t.Context(), Role{Scope: sub}, pid, "j", 60, sub); err != nil {
 		t.Fatal(err)
 	}
 	if n := inner.calls.Load(); n != 1 {

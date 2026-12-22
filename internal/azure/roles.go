@@ -8,25 +8,6 @@ import (
 	"sort"
 )
 
-// GetCurrentUser fetches the current user from Microsoft Graph.
-func (c *Client) GetCurrentUser(ctx context.Context) (*User, error) {
-	tok, err := c.graphToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.doRequest(ctx, http.MethodGet, graphEndpoint+"/me", tok, nil)
-	if err != nil {
-		return nil, fmt.Errorf("get current user: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var u User
-	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil {
-		return nil, fmt.Errorf("decode user: %w", err)
-	}
-	return &u, nil
-}
-
 // GetEligibleRoles fetches all eligible PIM roles for the current user, following pagination.
 func (c *Client) GetEligibleRoles(ctx context.Context) ([]Role, error) {
 	tok, err := c.armToken(ctx)

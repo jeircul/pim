@@ -112,7 +112,7 @@ PUT https://management.azure.com{scopePath}/providers/Microsoft.Authorization/ro
 
 | Field | Value | Notes |
 |---|---|---|
-| `principalId` | AAD object ID from `/me` | |
+| `principalId` | `oid` claim of the ARM token (`PrincipalID`) | |
 | `roleDefinitionId` | `role.RoleDefinitionID` verbatim | Scope-prefixed ARM path from eligibility response |
 | `requestType` | `"SelfActivate"` / `"SelfDeactivate"` | |
 | `linkedRoleEligibilityScheduleId` | `role.EligibilityScheduleID` verbatim | **Must be the full ARM path** — bare GUID does not work |
@@ -252,7 +252,6 @@ apiVersion                        = "2020-10-01"   // all PIM role-schedule endp
 eligibleChildResourcesAPIVersion  = "2020-10-01"   // eligibleChildResources
 resourceGroupsAPIVersion          = "2021-04-01"   // ARM resourceGroups list
 armEndpoint                       = "https://management.azure.com"
-graphEndpoint                     = "https://graph.microsoft.com/v1.0"
 ```
 
 ---

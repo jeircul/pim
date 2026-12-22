@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// User represents an Azure AD user.
-type User struct {
-	ID                string `json:"id"`
-	UserPrincipalName string `json:"userPrincipalName"`
-	DisplayName       string `json:"displayName"`
-}
-
 // Role represents an eligible PIM role.
 type Role struct {
 	Scope                 string
