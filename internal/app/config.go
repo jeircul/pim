@@ -51,7 +51,8 @@ type Config struct {
 	// Output
 	Output OutputFormat
 
-	// Config dir override (empty = default ~/.config/pim)
+	// Config dir override. Empty means pim in os.UserConfigDir: ~/.config/pim on
+	// Linux, ~/Library/Application Support/pim on macOS, %APPDATA%\pim on Windows.
 	ConfigDir string
 
 	// CompletionShell is set when Command == CmdCompletion (bash | zsh | fish).

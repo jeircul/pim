@@ -94,7 +94,9 @@ type Store struct {
 }
 
 // New opens (or initialises) the store at the given directory.
-// Pass an empty string to use the platform default: $XDG_CONFIG_HOME/pim on Linux/macOS (falls back to ~/.config/pim), %APPDATA%\pim on Windows.
+// Pass an empty string to use the platform default: $XDG_CONFIG_HOME/pim on Linux
+// (falls back to ~/.config/pim), ~/Library/Application Support/pim on macOS,
+// %APPDATA%\pim on Windows.
 func New(dir string) (*Store, error) {
 	if dir == "" {
 		cfgDir, err := os.UserConfigDir()
