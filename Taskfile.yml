@@ -100,7 +100,7 @@ tasks:
           git push origin "$VERSION"
           echo ""
           echo "✓ Tag $VERSION pushed — GitHub Actions will publish the pre-release."
-          echo "Install: irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex -Dev"
+          echo "Install: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1))) -Dev"
     preconditions:
       - sh: "task fmt"
         msg: "fmt failed"
