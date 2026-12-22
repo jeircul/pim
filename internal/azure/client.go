@@ -94,10 +94,14 @@ func NewClient() (*Client, error) {
 		return nil, fmt.Errorf("create credential chain: %w", err)
 	}
 
+	return newClient(cred, nil), nil
+}
+
+func newClient(cred azcore.TokenCredential, rt http.RoundTripper) *Client {
 	return &Client{
-		cred:       cred,
-		httpClient: newHTTPClient(nil),
-	}, nil
+		cred:       newCachingCredential(cred),
+		httpClient: newHTTPClient(rt),
+	}
 }
 
 // newHTTPClient checks every redirect hop against the host allowlist, because
@@ -123,12 +127,12 @@ func (c *Client) getToken(ctx context.Context, scope string) (string, error) {
 	return tok.Token, nil
 }
 
-// armToken returns a fresh ARM token. azidentity handles caching and refresh internally.
+// armToken returns an ARM token, from the in-memory cache while it is valid.
 func (c *Client) armToken(ctx context.Context) (string, error) {
 	return c.getToken(ctx, "https://management.azure.com/.default")
 }
 
-// graphToken returns a fresh Graph token. azidentity handles caching and refresh internally.
+// graphToken returns a Graph token, from the in-memory cache while it is valid.
 func (c *Client) graphToken(ctx context.Context) (string, error) {
 	return c.getToken(ctx, "https://graph.microsoft.com/.default")
 }

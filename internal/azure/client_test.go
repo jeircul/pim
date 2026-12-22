@@ -29,6 +29,11 @@ func (staticCredential) GetToken(context.Context, policy.TokenRequestOptions) (a
 // would be counted if the guard let them through.
 func newTestClient(t *testing.T, h http.Handler) *Client {
 	t.Helper()
+	return newTestClientWith(t, staticCredential{}, h)
+}
+
+func newTestClientWith(t *testing.T, cred azcore.TokenCredential, h http.Handler) *Client {
+	t.Helper()
 	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 	tr := srv.Client().Transport.(*http.Transport).Clone()
@@ -38,7 +43,7 @@ func newTestClient(t *testing.T, h http.Handler) *Client {
 		return d.DialContext(ctx, network, addr)
 	}
 	tr.TLSClientConfig.ServerName = "example.com"
-	return &Client{cred: staticCredential{}, httpClient: newHTTPClient(tr)}
+	return newClient(cred, tr)
 }
 
 func TestRedirectToForeignHostIsRefused(t *testing.T) {
