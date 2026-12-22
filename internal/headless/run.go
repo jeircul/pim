@@ -37,15 +37,14 @@ func Run(ctx context.Context, a *app.App) error {
 // dispatch resolves the caller's identity only for commands that send it.
 func dispatch(ctx context.Context, a *app.App, client ClientAPI, out, errOut io.Writer) error {
 	switch a.Config.Command {
-	case app.CmdActivate, app.CmdDeactivate:
+	case app.CmdActivate:
+		return runActivate(ctx, a, client, out)
+	case app.CmdDeactivate:
 		principalID, err := client.PrincipalID(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve identity: %w", err)
 		}
-		if a.Config.Command == app.CmdDeactivate {
-			return runDeactivate(ctx, a, client, principalID, out)
-		}
-		return runActivate(ctx, a, client, principalID, out)
+		return runDeactivate(ctx, a, client, principalID, out)
 	case app.CmdSearch:
 		return runSearchWithErr(ctx, a, client, out, errOut)
 	default:
@@ -120,24 +119,34 @@ func runDeactivate(ctx context.Context, a *app.App, client ClientAPI, principalI
 	return lastErr
 }
 
-func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID string, out io.Writer) error {
+// activationMinutes returns the --time value, else default_duration.
+func activationMinutes(a *app.App) (int, error) {
+	if a.Config.TimeStr != "" {
+		return azure.ParseDurationMinutes(a.Config.TimeStr)
+	}
+	minutes, err := azure.ParseDurationMinutes(a.Store.DefaultDuration())
+	if err != nil {
+		return 0, fmt.Errorf("default_duration in config.toml: %w", err)
+	}
+	return minutes, nil
+}
+
+func runActivate(ctx context.Context, a *app.App, client ClientAPI, out io.Writer) error {
 	cfg := a.Config
 	if !cfg.HasRoleFilter() {
 		return fmt.Errorf("--headless activate requires --role")
 	}
 
-	timeStr := cfg.TimeStr
-	if timeStr == "" {
-		timeStr = a.Store.DefaultDuration()
-	}
-	if timeStr == "" {
-		timeStr = "1h"
-	}
-	minutes, err := azure.ParseDurationMinutes(timeStr)
+	minutes, err := activationMinutes(a)
 	if err != nil {
 		return err
 	}
 	duration := azure.HumanDuration(minutes)
+
+	principalID, err := client.PrincipalID(ctx)
+	if err != nil {
+		return fmt.Errorf("resolve identity: %w", err)
+	}
 
 	progressf(os.Stderr, "loading eligible roles")
 	roles, err := client.GetEligibleRoles(ctx)
