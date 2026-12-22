@@ -190,7 +190,7 @@ pim search my-subscription --output toml   # favorites for config.toml
 - A bare GUID always means a subscription. For a management group with a GUID as its ID, use the ARM path.
 - A name shared by several scopes is an error. Use the ARM path.
 - One `--scope` that matches nothing fails the whole command, and nothing activates.
-- A resource group or resource needs an eligibility at its subscription or below. If only a management group eligibility could cover it, the command fails and names the subscription to use instead.
+- A resource group or resource that only a management group eligibility covers activates at that exact scope. Name it by its ARM path.
 - A subscription that you reach through a management group has no name match. Get its GUID from `pim search`.
 
 **`--scope` in `pim deactivate --headless`**: a subscription GUID or an ARM path matches active assignments at or under that path. A management group ID or path matches only assignments at that management group, not at the subscriptions in it. A path that names no subscription or management group, such as `/subscriptions`, matches nothing. Otherwise pim matches display names, by the same rule as `--role`.
@@ -199,10 +199,10 @@ pim search my-subscription --output toml   # favorites for config.toml
 
 - A partial `--scope` name filters the role list and shows a notice. You pick the role, then the scope in the scope tree.
 - A `--scope` that no role covers shows a notice, and the wizard goes no further with that scope.
-- If several management groups grant the role, pick one in the list. The target stays the subscription you named.
+- If several management groups grant the role, pick one in the list. The target stays the scope you named.
 - With `--yes`, a `--scope` that the headless rules refuse activates nothing. pim prints the error and exits `1`. A dashboard shortcut shows the same error on the dashboard.
 - A favorite or recent entry uses its own role, scope, duration and justification, not the flags. The wizard asks for a field that the entry leaves blank.
-- The scope tree follows the same rules. A resource group that only a management group eligibility could cover shows an error, and you pick its subscription instead.
+- The scope tree follows the same rules.
 - If Azure refuses a resource group, the wizard asks before it uses the whole subscription. `--yes` does not answer that question.
 
 ### 🚧 When Azure refuses a resource group

@@ -99,7 +99,7 @@ Requests, responses and evidence: `.agents/skills/golang/references/azure-pim-ap
 **Activation**
 
 - `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet.
-- Azure refuses a resource group or resource scope when the caller has no read access there. For a subscription or management group eligibility, `ActivateRole` returns `*azure.WidenRequiredError` only on `AuthorizationFailed` or `InsufficientPermissions`; any other code or eligibility gets a plain error. The client **never changes the scope it was given**.
+- Azure can refuse a resource group or resource scope; no test proves the cause. For a subscription or management group eligibility, `ActivateRole` returns `*azure.WidenRequiredError` only on `AuthorizationFailed` or `InsufficientPermissions`; any other code or eligibility gets a plain error. The client **never changes the scope it was given**.
 - Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription. `--yes` never answers the prompt. Callers report and record the scope `Wider`.
 - A 201 does not mean that the role is active. `ActivateRole` returns an `azure.Outcome` from `properties.status`. A status that ends the request without access is an error; every `Outcome` exits 0.
 - Only `Outcome.Granted()` (activated or pending) records a recent activation and prints `azure.RefreshHint`.
@@ -116,8 +116,7 @@ Requests, responses and evidence: `.agents/skills/golang/references/azure-pim-ap
 - `--role`: exact-first, substring-fallback over distinct role names. Several distinct substring hits return `AmbiguousError`.
 - Activate requires `--scope`: an ARM path, a subscription GUID, the ID of an eligible management group, or the exact display name of an eligibility. A substring returns `NotExactError` with candidates. A token that names several scopes returns `AmbiguousError`.
 - A `--scope` or `--role` filter that yields no target returns an error and no targets. No role filter returns `RoleRequiredError`, unless `ScheduleID` matches.
-- Coverage: the narrowest ARM ancestor wins. Else a single management group eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several use `ListAllSubscriptionsUnderMG` in headless mode; the TUI passes a nil lookup and gets `AmbiguousError`.
-- A resource group or resource that only a management group eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the user must name the subscription.
+- Coverage: the narrowest ARM ancestor wins. Else, for a subscription or any scope in one, a single management group eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. For several, headless mode uses `ListAllSubscriptionsUnderMG` to find the group that holds the subscription of the scope; the TUI passes a nil lookup and gets `AmbiguousError`.
 - A pick in the TUI scope tree goes through `resolve.Resolve` too (`resolvePicks` in `wizard.go`), and a typed error stays on the tree as a notice. A management group pick skips it, because a child group path does not show its parent.
 - Deactivate `--scope`: assignments at or under the ARM path win. Else `resolve.Select` runs over the display names. A blank filter, or a path with no subscription or management group ID, matches nothing.
 

@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -497,7 +498,7 @@ func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
 		{"blank scope", []azure.Role{subReader}, "Reader", []string{""}, nil, "--scope"},
 		{"one bad scope blocks the good one", []azure.Role{subReader}, "Reader", []string{testSub, "nope"}, nil, "nope"},
 		{"role substring over two rows of one role", []azure.Role{subReader, otherReader}, "Read", []string{testSub}, []string{testSub}, ""},
-		{"resource group under a management group", []azure.Role{mgReader}, "Reader", []string{testSub + "/resourceGroups/my-rg"}, nil, "use --scope " + testSub},
+		{"resource group under a management group", []azure.Role{mgReader}, "Reader", []string{testSub + "/resourceGroups/my-rg"}, []string{azure.NormalizeScope(testSub + "/resourceGroups/my-rg")}, ""},
 		{"exact management group ID", []azure.Role{mgReader}, "Reader", []string{"my-mgmt-group"}, []string{azure.NormalizeScope(testMGScope)}, ""},
 	}
 	for _, tc := range tests {
@@ -631,6 +632,7 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 	const rg = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/my-rg"
 	tests := []struct {
 		name          string
+		eligibility   string
 		allowWiden    bool
 		refuseRG      bool
 		wantActivated []string
@@ -644,6 +646,11 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n" + azure.RefreshHint + "\n"},
 		{name: "accepted, --allow-widen", allowWiden: true, wantActivated: []string{rg}, wantRecorded: []string{rg},
 			wantOut: "Activated: Reader @ " + rg + " for 1h\n", wantStderr: azure.RefreshHint + "\n"},
+		{name: "management group eligibility, refused", eligibility: testMGScope, refuseRG: true, wantActivated: []string{rg},
+			wantStderr: "activate Reader@" + rg + ": subscription not confirmed under management group my-mgmt-group", wantErr: "rerun with --allow-widen"},
+		{name: "management group eligibility, refused, --allow-widen", eligibility: testMGScope, allowWiden: true, refuseRG: true,
+			wantActivated: []string{rg, testSub}, wantRecorded: []string{testSub},
+			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n" + azure.RefreshHint + "\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -651,7 +658,7 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{rg}, TimeStr: "1h", Justification: "test",
 				Yes: true, AllowWiden: tc.allowWiden,
 			})
-			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")}, refuseRG: tc.refuseRG}
+			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", cmp.Or(tc.eligibility, testSub), "A")}, refuseRG: tc.refuseRG}
 
 			out, stderr, err := captureActivate(t, a, client)
 
