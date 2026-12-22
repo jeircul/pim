@@ -14,7 +14,7 @@ func Bash(w io.Writer) {
 
     local commands="activate deactivate status search update completion version help"
     local root_flags="--version -V --help -h --config-dir"
-    local activate_flags="--role -r --scope --time -t --justification -j --yes -y --headless --allow-widen --config-dir"
+    local activate_flags="--role -r --scope --time -t --justification -j --yes -y --headless --config-dir"
     local deactivate_flags="--role -r --scope --yes -y --headless --config-dir"
     local status_flags="--headless --output -o --config-dir"
     local search_flags="--output -o --mg --config-dir"
@@ -108,7 +108,6 @@ _pim() {
                         '--yes[skip confirmation]' \
                         '-y[skip confirmation]' \
                         '--headless[non-TUI mode]' \
-                        '--allow-widen[activate the whole subscription when Azure refuses a resource group]' \
                         '--config-dir[override config directory]:dir:_directories'
                     ;;
                 deactivate|deact|off|d)
@@ -202,8 +201,6 @@ complete -c pim -n "__fish_seen_subcommand_from activate a" \
     -l yes -s y      -d "skip confirmation"
 complete -c pim -n "__fish_seen_subcommand_from activate a" \
     -l headless      -d "non-TUI mode"
-complete -c pim -n "__fish_seen_subcommand_from activate a" \
-    -l allow-widen   -d "activate the whole subscription when Azure refuses a resource group"
 complete -c pim -n "__fish_seen_subcommand_from activate a" \
     -l config-dir    -d "override config directory"
 

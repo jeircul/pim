@@ -1,7 +1,6 @@
 package headless
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,11 +56,7 @@ func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalI
 		return azure.Outcome{}, m.activateErr
 	}
 	if m.refuseRG && azure.IsResourceGroupScope(targetScope) {
-		return azure.Outcome{}, &azure.WidenRequiredError{
-			Requested: targetScope,
-			Wider:     "/subscriptions/" + azure.SubscriptionIDFromScope(targetScope),
-			Err:       &azure.APIError{StatusCode: 403, Code: "AuthorizationFailed", Message: "refused"},
-		}
+		return azure.Outcome{}, fmt.Errorf("submit activation: %w", &azure.APIError{StatusCode: 403, Code: "AuthorizationFailed", Message: "refused"})
 	}
 	if m.outcome == (azure.Outcome{}) {
 		return azure.Outcome{Kind: azure.OutcomeActivated}, nil
@@ -628,101 +623,72 @@ func TestRunActivatePrintsTheEffectiveDuration(t *testing.T) {
 	}
 }
 
-func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
-	const rg = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/my-rg"
+func TestRunActivateNeverWidensARefusedResourceGroup(t *testing.T) {
+	const (
+		rg      = testSub + "/resourcegroups/my-rg"
+		refusal = "submit activation: HTTP 403: AuthorizationFailed - refused"
+	)
 	tests := []struct {
-		name          string
-		eligibility   string
-		allowWiden    bool
-		refuseRG      bool
-		wantActivated []string
-		wantRecorded  []string
-		wantOut       string
-		wantStderr    string
-		wantErr       string
+		name        string
+		eligibility string
+		wantErr     string
 	}{
-		{name: "refused", refuseRG: true, wantActivated: []string{rg}, wantStderr: "activate Reader@" + rg, wantErr: "rerun with --allow-widen"},
-		{name: "refused, --allow-widen", allowWiden: true, refuseRG: true, wantActivated: []string{rg, testSub}, wantRecorded: []string{testSub},
-			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n" + azure.RefreshHint + "\n"},
-		{name: "accepted, --allow-widen", allowWiden: true, wantActivated: []string{rg}, wantRecorded: []string{rg},
-			wantOut: "Activated: Reader @ " + rg + " for 1h\n", wantStderr: azure.RefreshHint + "\n"},
-		{name: "management group eligibility, refused", eligibility: testMGScope, refuseRG: true, wantActivated: []string{rg},
-			wantStderr: "activate Reader@" + rg + ": subscription not confirmed under management group my-mgmt-group", wantErr: "rerun with --allow-widen"},
-		{name: "management group eligibility, refused, --allow-widen", eligibility: testMGScope, allowWiden: true, refuseRG: true,
-			wantActivated: []string{rg, testSub}, wantRecorded: []string{testSub},
-			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n" + azure.RefreshHint + "\n"},
+		{"subscription eligibility", testSub, refusal},
+		{"management group eligibility", testMGScope,
+			"subscription not confirmed under management group my-mgmt-group, check with pim search: " + refusal},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t, app.Config{
-				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{rg}, TimeStr: "1h", Justification: "test",
-				Yes: true, AllowWiden: tc.allowWiden,
+				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{rg}, TimeStr: "1h", Justification: "test", Yes: true,
 			})
-			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", cmp.Or(tc.eligibility, testSub), "A")}, refuseRG: tc.refuseRG}
+			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", tc.eligibility, "A")}, refuseRG: true}
 
 			out, stderr, err := captureActivate(t, a, client)
 
-			if !slices.Equal(client.activated, tc.wantActivated) {
-				t.Errorf("activated %q, want %q", client.activated, tc.wantActivated)
+			if !slices.Equal(client.activated, []string{rg}) {
+				t.Errorf("activated %q, want only %q", client.activated, rg)
 			}
-			var recorded []string
-			for _, r := range a.Store.RecentActivations() {
-				recorded = append(recorded, r.Scope)
+			if recents := a.Store.RecentActivations(); len(recents) != 0 {
+				t.Errorf("recents = %+v, want none", recents)
 			}
-			if !slices.Equal(recorded, tc.wantRecorded) {
-				t.Errorf("recorded %q, want %q", recorded, tc.wantRecorded)
+			if out != "" {
+				t.Errorf("stdout = %q, want none", out)
 			}
-			if out != tc.wantOut {
-				t.Errorf("stdout = %q, want %q", out, tc.wantOut)
+			if want := "activate Reader@" + rg + ": " + tc.wantErr + "\n"; stderr != want {
+				t.Errorf("stderr = %q, want %q", stderr, want)
 			}
-			if !strings.HasPrefix(stderr, tc.wantStderr) {
-				t.Errorf("stderr = %q, want %q", stderr, tc.wantStderr)
-			}
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Errorf("unexpected error: %v", err)
-				}
-				return
-			}
-			if strings.Contains(stderr, azure.RefreshHint) {
-				t.Errorf("stderr = %q, want no refresh hint after a refusal", stderr)
-			}
-			var widen *azure.WidenRequiredError
-			if !errors.As(err, &widen) || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("error = %v, want a WidenRequiredError with %q", err, tc.wantErr)
+			var apiErr *azure.APIError
+			if !errors.As(err, &apiErr) || err.Error() != tc.wantErr {
+				t.Errorf("error = %v, want an APIError with %q", err, tc.wantErr)
 			}
 		})
 	}
 }
 
 func TestRunActivateReportsTheOutcome(t *testing.T) {
-	const rg = testSub + "/resourcegroups/my-rg"
 	hint := azure.RefreshHint + "\n"
 	at := ": Reader @ " + testSub
 	tests := []struct {
 		name       string
-		scope      string
 		outcome    azure.Outcome
 		wantOut    string
 		wantStderr string
 		wantRecord bool
 	}{
-		{"activated", testSub, azure.Outcome{Kind: azure.OutcomeActivated}, "Activated" + at + " for 1h\n", hint, true},
-		{"pending", testSub, azure.Outcome{Kind: azure.OutcomePending}, "Requested, not active yet" + at + " for 1h\n", hint, true},
-		{"pending approval", testSub, azure.Outcome{Kind: azure.OutcomePendingApproval}, "Requested, awaiting approval" + at + " for 1h\n", "", false},
-		{"already active", testSub, azure.Outcome{Kind: azure.OutcomeAlreadyActive}, "Already active, no change" + at + "; see pim status\n", "", false},
-		{"already requested", testSub, azure.Outcome{Kind: azure.OutcomeAlreadyRequested}, "Already requested, no change" + at + "\n", "", false},
-		{"unknown status", testSub, azure.Outcome{Status: "New"}, `Requested, unknown Azure status "New"` + at + " for 1h\n", "", false},
-		{"widened, pending approval", rg, azure.Outcome{Kind: azure.OutcomePendingApproval}, "Requested, awaiting approval" + at + " for 1h\n",
-			"widened: requested " + rg + ", requested, awaiting approval at " + testSub + "\n", false},
+		{"activated", azure.Outcome{Kind: azure.OutcomeActivated}, "Activated" + at + " for 1h\n", hint, true},
+		{"pending", azure.Outcome{Kind: azure.OutcomePending}, "Requested, not active yet" + at + " for 1h\n", hint, true},
+		{"pending approval", azure.Outcome{Kind: azure.OutcomePendingApproval}, "Requested, awaiting approval" + at + " for 1h\n", "", false},
+		{"already active", azure.Outcome{Kind: azure.OutcomeAlreadyActive}, "Already active, no change" + at + "; see pim status\n", "", false},
+		{"already requested", azure.Outcome{Kind: azure.OutcomeAlreadyRequested}, "Already requested, no change" + at + "\n", "", false},
+		{"unknown status", azure.Outcome{Status: "New"}, `Requested, unknown Azure status "New"` + at + " for 1h\n", "", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t, app.Config{
-				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{tc.scope}, TimeStr: "1h", Justification: "test", AllowWiden: true,
+				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
 			})
-			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")},
-				refuseRG: true, outcome: tc.outcome}
+			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")}, outcome: tc.outcome}
 			out, stderr, err := captureActivate(t, a, client)
 			if err != nil {
 				t.Errorf("unexpected error: %v", err)

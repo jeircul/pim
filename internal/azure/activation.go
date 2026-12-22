@@ -21,14 +21,9 @@ const errCodePendingRequest = "PendingRoleAssignmentRequest"
 // is already active at the target scope.
 const errCodeAssignmentExists = "RoleAssignmentExists"
 
-// errCodeInsufficientPermissions is the Azure PIM error code returned when the
-// requestor has no access at the target scope.
-const errCodeInsufficientPermissions = "InsufficientPermissions"
-
 // ActivateRole submits one activation request at targetScope only. The outcome
 // says whether the role is active, because Azure also accepts requests that wait
-// for approval. It returns a *WidenRequiredError when Azure refuses a resource
-// group or a resource in one.
+// for approval.
 func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justification string, minutes int, targetScope string) (Outcome, error) {
 	tok, err := c.armToken(ctx)
 	if err != nil {
@@ -84,16 +79,6 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 		}
 		if strings.EqualFold(apiErr.Code, errCodePendingRequest) {
 			return Outcome{Kind: OutcomeAlreadyRequested}, nil
-		}
-		if IsResourceGroupScope(scopePath) &&
-			(IsSubscriptionScope(role.Scope) || IsManagementGroupScope(role.Scope)) &&
-			(strings.EqualFold(apiErr.Code, "AuthorizationFailed") ||
-				strings.EqualFold(apiErr.Code, errCodeInsufficientPermissions)) {
-			return Outcome{}, &WidenRequiredError{
-				Requested: scopePath,
-				Wider:     "/subscriptions/" + SubscriptionIDFromScope(scopePath),
-				Err:       err,
-			}
 		}
 		return Outcome{}, fmt.Errorf("submit activation: %w", err)
 	}

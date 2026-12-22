@@ -92,8 +92,7 @@ The scope step runs once for each role in `scopeQueue`.
 ## Confirm step
 
 - All activations run in parallel. `finish` sends `ConfirmDoneMsg` when every item is done or failed.
-- A `*azure.WidenRequiredError` puts the item in `asking`, and the step shows a y/N prompt. Only `y` activates at the wider scope. `AutoSubmit` never answers it.
-- `asking` keeps the oldest refusal first, so a new one does not replace the prompt that the user reads.
+- A failed activation shows its error on its row. Nothing retries it at another scope.
 
 ## AutoSubmit, Silent and favoritePending
 

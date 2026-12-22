@@ -105,27 +105,18 @@ HTTP 201 means that Azure accepted the request, not that the role is active. `ou
 
 The values come from the [Status enum](https://learn.microsoft.com/en-us/rest/api/authorization/role-assignment-schedule-requests/create?view=rest-authorization-2020-10-01#status). Microsoft Learn does not describe them, so the groups follow their names.
 
-## Refused resource group activation
+## Activation at a child scope
 
-Azure can refuse a PUT at a resource group. Observed answers:
+Observed answers to a PUT at a resource group below the eligibility:
 
 | Eligibility | Condition | Answer |
 |---|---|---|
+| Subscription | no role active on the subscription and no assignment above it, `principalId` is the token `oid` | accepted: active at the resource group only (live test, 2026-12-22) |
 | Management group | no role active in the subscription, `principalId` is the token `oid` | accepted: active at the resource group only (live test, 2026-12-22) |
-| Management group | no read access at the resource group | 403 `AuthorizationFailed` for `Microsoft.Resources/subscriptions/resourceGroups/read` (test, 2026-03; link form and `principalId` unknown) |
-| Subscription | no read access at the resource group | 400 `InsufficientPermissions` (live test, 2026-12-22; it probably sent the group ID as `principalId`, which is an inference) |
-| Subscription | `Reader` is active on the subscription | accepted: active at the resource group only (live test, 2026-12-22) |
+| Any, through a group | `principalId` is the group ID | 400 `InsufficientPermissions` (live test, 2026-12-22) |
 | Subscription | the resource group does not exist | 404 `ResourceGroupNotFound` |
 
-No test proves that missing read access causes a refusal. A live test with a subscription eligibility, the token `oid` and no read access is still open.
-
-`ActivateRole` returns `*WidenRequiredError{Requested, Wider, Err}` when all of these are true:
-
-- The code is `AuthorizationFailed` or `InsufficientPermissions`.
-- The target is a resource group or a resource in one.
-- The eligibility is at a subscription or a management group.
-
-`Wider` is the subscription that holds `Requested`. The same body works there, but it grants the role on the whole subscription, so only the user may choose it. The caller then calls `ActivateRole` again with `Wider`. Any other refusal is a plain error, for example 403 `RequestDisallowedByPolicy`.
+A child scope needs no read access. `ActivateRole` returns a refusal as a plain error that wraps `*APIError`, and no caller retries at another scope.
 
 ## Child scopes
 

@@ -44,9 +44,6 @@ type Config struct {
 	TimeStr       string
 	Justification string
 	Yes           bool
-	// AllowWiden lets headless activate use the whole subscription when Azure
-	// refuses a resource group or a resource in one.
-	AllowWiden bool
 
 	// Output
 	Output OutputFormat
@@ -162,10 +159,6 @@ func Parse(args []string) (Config, error) {
 		return cfg, fmt.Errorf("--output toml is only valid for the search command; status supports table and json")
 	}
 
-	if cfg.AllowWiden && (cfg.Command != CmdActivate || !cfg.Headless) {
-		return cfg, fmt.Errorf("--allow-widen is only valid for activate --headless; the TUI asks before it widens a scope")
-	}
-
 	return cfg, nil
 }
 
@@ -198,7 +191,6 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.Yes, "yes", false, "skip confirmation prompt")
 	fs.BoolVar(&cfg.Yes, "y", false, "skip confirmation (shorthand)")
 	fs.BoolVar(&cfg.Headless, "headless", false, "non-TUI mode; exit with code 0/1")
-	fs.BoolVar(&cfg.AllowWiden, "allow-widen", false, "activate at the whole subscription when Azure refuses a resource group (activate --headless only)")
 	fs.StringVar(output, "output", string(OutputTable), "output format: table | json | toml")
 	fs.StringVar(output, "o", string(OutputTable), "output format (shorthand)")
 	fs.StringVar(&cfg.ConfigDir, "config-dir", "", "override config directory")
@@ -270,8 +262,6 @@ Activation flags (activate):
                             (default: default_duration in config.toml, else 1h)
   --justification, -j <text>
                             reason for the activation
-  --allow-widen             activate the whole subscription when Azure refuses a resource group
-                            (activate --headless only)
 
 Search flags (search):
   --mg <name>               limit the search to a management group (ID or display name)

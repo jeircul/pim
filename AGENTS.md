@@ -72,7 +72,7 @@ GOTOOLCHAIN=local SSL_CERT_FILE=/tmp/ca-bundle.crt go mod tidy
 
 - `newFlagSet` in `internal/app/config.go` defines every flag. `TestEveryFlagIsDocumentedAndCompleted` fails when `pim help`, the README Flags section or a completion script misses one.
 - A completion script offers a flag only for the commands that use it, although the parser accepts more.
-- `Parse` rejects `--mg`, `--allow-widen`, `--check`, `--pre` and `--output toml` on a command that does not use them.
+- `Parse` rejects `--mg`, `--check`, `--pre` and `--output toml` on a command that does not use them.
 - A parse error prints one error and a pointer to `pim help`, never the full help.
 - Durations run from 30m to 24h, and a value outside is an error. pim rounds to 30 minutes, and prints and records the rounded value.
 - `DefaultContext` gives `pim search` 10 minutes, and other headless commands and `pim update` 2 minutes. The TUI has no total budget: each call has its own timeout.
@@ -99,8 +99,7 @@ Requests, responses and evidence: `.agents/skills/golang/references/azure-pim-ap
 **Activation**
 
 - `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet.
-- Azure can refuse a resource group or resource scope; no test proves the cause. For a subscription or management group eligibility, `ActivateRole` returns `*azure.WidenRequiredError` only on `AuthorizationFailed` or `InsufficientPermissions`; any other code or eligibility gets a plain error. The client **never changes the scope it was given**.
-- Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription. `--yes` never answers the prompt. Callers report and record the scope `Wider`.
+- A resource group or resource below the eligibility needs no read access there: Azure activates it when `principalId` is the token `oid` (live tests, 2026-12-22). `ActivateRole` returns a refusal as a plain error, and no caller retries at another scope. The client **never changes the scope it was given**.
 - A 201 does not mean that the role is active. `ActivateRole` returns an `azure.Outcome` from `properties.status`. A status that ends the request without access is an error; every `Outcome` exits 0.
 - Only `Outcome.Granted()` (activated or pending) records a recent activation and prints `azure.RefreshHint`.
 

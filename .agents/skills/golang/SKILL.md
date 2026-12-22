@@ -31,7 +31,7 @@ version: "1.0"
 
 - Wrap with a noun phrase, lowercase, no trailing period: `fmt.Errorf("decode roles: %w", err)`.
 - Handle an error once: return it or print it, never both.
-- A caller that must react gets a typed error: `*azure.APIError`, `*azure.WidenRequiredError`, or one from `internal/resolve/errors.go`.
+- A caller that must react gets a typed error: `*azure.APIError`, or one from `internal/resolve/errors.go`.
 
 ## Interfaces
 

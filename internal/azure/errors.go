@@ -26,23 +26,6 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s - %s", e.StatusCode, e.Code, e.Message)
 }
 
-// WidenRequiredError reports that Azure refused an activation at a resource
-// group or at a resource in one. An activation at Wider grants more than the
-// caller requested, so only the user may choose it.
-type WidenRequiredError struct {
-	// Requested is the ARM scope that Azure refused.
-	Requested string
-	// Wider is the ARM scope of the subscription that holds Requested.
-	Wider string
-	Err   error
-}
-
-func (e *WidenRequiredError) Error() string {
-	return fmt.Sprintf("Azure refused activation at %s; the wider scope is the whole subscription %s: %v", e.Requested, e.Wider, e.Err)
-}
-
-func (e *WidenRequiredError) Unwrap() error { return e.Err }
-
 func errorFromResponse(resp *http.Response) *APIError {
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(resp.Body)
