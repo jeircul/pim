@@ -379,7 +379,7 @@ func (m *AppModel) wizardDeps(fav *state.Favorite) activate.Deps {
 			defer callCancel()
 			return client.ListEligibleResourceGroups(callCtx, subID)
 		},
-		Activate: func(role azure.Role, pid, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error) {
+		Activate: func(role azure.Role, pid, justification string, minutes int, targetScope string) (azure.Outcome, error) {
 			callCtx, callCancel := context.WithTimeout(ctx, 60*time.Second)
 			defer callCancel()
 			return client.ActivateRole(callCtx, role, pid, justification, minutes, targetScope)
@@ -513,13 +513,18 @@ func Run(a *app.App) error {
 func buildActivationSummary(results []activate.Result) (string, error) {
 	var sb strings.Builder
 	var errs []error
+	granted := false
 	for _, r := range results {
 		if r.Err != nil {
 			fmt.Fprintf(&sb, "failed:  %s @ %s — %v\n", r.RoleName, r.Scope, r.Err)
 			errs = append(errs, r.Err)
 		} else {
-			fmt.Fprintf(&sb, "activated: %s @ %s\n", r.RoleName, r.Scope)
+			fmt.Fprintf(&sb, "%s: %s @ %s\n", r.Outcome, r.RoleName, r.Scope)
+			granted = granted || r.Outcome.Granted()
 		}
+	}
+	if granted {
+		sb.WriteString(azure.RefreshHint + "\n")
 	}
 	return sb.String(), errors.Join(errs...)
 }

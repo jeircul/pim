@@ -74,24 +74,23 @@ type AppModel struct {
 ```go
 // WRONG — hard to read, hard to test:
 deps := Deps{
-    Activate: func(role azure.Role, pid, just string, mins int, scope string) error {
+    Activate: func(role azure.Role, pid, just string, mins int, scope string) (azure.Outcome, error) {
         if role.RoleName == "" {
-            return errors.New("empty role name")
+            return azure.Outcome{}, errors.New("empty role name")
         }
-        _, err := client.ActivateRole(role, pid, just, mins, scope)
+        outcome, err := client.ActivateRole(role, pid, just, mins, scope)
         if err != nil {
             log.Println(err) // also wrong: log+return
-            return err
+            return azure.Outcome{}, err
         }
-        return nil
+        return outcome, nil
     },
 }
 
 // CORRECT — extract to a named function or keep the closure minimal:
 deps := Deps{
-    Activate: func(role azure.Role, pid, just string, mins int, scope string) error {
-        _, err := client.ActivateRole(role, pid, just, mins, scope)
-        return err
+    Activate: func(role azure.Role, pid, just string, mins int, scope string) (azure.Outcome, error) {
+        return client.ActivateRole(role, pid, just, mins, scope)
     },
 }
 ```

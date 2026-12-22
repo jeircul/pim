@@ -2,11 +2,13 @@ package azure
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -223,10 +225,6 @@ func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
 			var mu sync.Mutex
 			var puts []string
 			c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPut {
-					_, _ = io.WriteString(w, `{"value":[]}`)
-					return
-				}
 				mu.Lock()
 				puts = append(puts, strings.Split(r.URL.Path, "/providers/Microsoft.Authorization/")[0])
 				mu.Unlock()
@@ -252,6 +250,82 @@ func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
 			}
 			if len(puts) != 1 || puts[0] != tc.scope {
 				t.Errorf("PUT scopes = %q; want only %q", puts, tc.scope)
+			}
+		})
+	}
+}
+
+func TestActivateRoleSendsOnlyOneSelfActivate(t *testing.T) {
+	const sub = "/subscriptions/00000000-0000-0000-0000-000000000000"
+	var mu sync.Mutex
+	var requests []string
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ScheduleRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		requests = append(requests, r.Method+" "+req.Properties.RequestType)
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"value":[{}],"properties":{"status":"Provisioned"}}`)
+	}))
+	if _, err := c.ActivateRole(t.Context(), Role{Scope: sub}, "p", "j", 60, sub); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"PUT SelfActivate"}; !slices.Equal(requests, want) {
+		t.Errorf("requests = %q, want %q", requests, want)
+	}
+}
+
+func TestActivateRoleOutcome(t *testing.T) {
+	const sub = "/subscriptions/00000000-0000-0000-0000-000000000000"
+	accepted := func(status string) string { return `{"properties":{"status":"` + status + `"}}` }
+	refused := func(code string) string { return `{"error":{"code":"` + code + `","message":"m"}}` }
+	tests := []struct {
+		status  int
+		body    string
+		want    Outcome
+		wantErr string
+	}{
+		{201, accepted("Provisioned"), Outcome{OutcomeActivated, "Provisioned"}, ""},
+		{201, accepted("provisioned"), Outcome{OutcomeActivated, "provisioned"}, ""},
+		{201, accepted("Accepted"), Outcome{OutcomePending, "Accepted"}, ""},
+		{201, accepted("PendingEvaluation"), Outcome{OutcomePending, "PendingEvaluation"}, ""},
+		{201, accepted("Granted"), Outcome{OutcomePending, "Granted"}, ""},
+		{201, accepted("AdminApproved"), Outcome{OutcomePending, "AdminApproved"}, ""},
+		{201, accepted("PendingProvisioning"), Outcome{OutcomePending, "PendingProvisioning"}, ""},
+		{201, accepted("ProvisioningStarted"), Outcome{OutcomePending, "ProvisioningStarted"}, ""},
+		{201, accepted("PendingExternalProvisioning"), Outcome{OutcomePending, "PendingExternalProvisioning"}, ""},
+		{201, accepted("PendingScheduleCreation"), Outcome{OutcomePending, "PendingScheduleCreation"}, ""},
+		{201, accepted("ScheduleCreated"), Outcome{OutcomePending, "ScheduleCreated"}, ""},
+		{201, accepted("PendingApproval"), Outcome{OutcomePendingApproval, "PendingApproval"}, ""},
+		{201, accepted("PendingApprovalProvisioning"), Outcome{OutcomePendingApproval, "PendingApprovalProvisioning"}, ""},
+		{201, accepted("PendingAdminDecision"), Outcome{OutcomePendingApproval, "PendingAdminDecision"}, ""},
+		{201, accepted("SomethingNew"), Outcome{OutcomeOther, "SomethingNew"}, ""},
+		{201, "", Outcome{}, ""},
+		{201, accepted("Denied"), Outcome{}, "Denied"},
+		{201, accepted("AdminDenied"), Outcome{}, "AdminDenied"},
+		{201, accepted("Failed"), Outcome{}, "Failed"},
+		{201, accepted("FailedAsResourceIsLocked"), Outcome{}, "FailedAsResourceIsLocked"},
+		{201, accepted("Canceled"), Outcome{}, "Canceled"},
+		{201, accepted("TimedOut"), Outcome{}, "TimedOut"},
+		{201, accepted("Invalid"), Outcome{}, "Invalid"},
+		{201, accepted("PendingRevocation"), Outcome{}, "PendingRevocation"},
+		{201, accepted("Revoked"), Outcome{}, "Revoked"},
+		{400, refused("RoleAssignmentExists"), Outcome{Kind: OutcomeAlreadyActive}, ""},
+		{400, refused("PendingRoleAssignmentRequest"), Outcome{Kind: OutcomeAlreadyRequested}, ""},
+		{400, refused("BadRequest"), Outcome{}, "BadRequest"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.body, func(t *testing.T) {
+			c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			got, err := c.ActivateRole(t.Context(), Role{Scope: sub}, "p", "j", 60, sub)
+			if got != tc.want {
+				t.Errorf("outcome = %+v, want %+v", got, tc.want)
+			}
+			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("err = %v, want %q", err, tc.wantErr)
 			}
 		})
 	}

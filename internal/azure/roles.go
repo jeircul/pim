@@ -3,11 +3,8 @@ package azure
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"sort"
 )
 
@@ -147,50 +144,4 @@ func (c *Client) GetActiveAssignments(ctx context.Context) ([]ActiveAssignment, 
 		reqURL = result.NextLink
 	}
 	return out, nil
-}
-
-// IsRoleActive checks if the given role is currently active at its scope.
-func (c *Client) IsRoleActive(ctx context.Context, role Role, principalID string) (bool, error) {
-	return c.isRoleActiveAt(ctx, role.Scope, role.RoleDefinitionID, principalID)
-}
-
-func (c *Client) isRoleActiveAt(ctx context.Context, scope, roleDefinitionID, principalID string) (bool, error) {
-	if err := validateScope(scope); err != nil {
-		return false, err
-	}
-	tok, err := c.armToken(ctx)
-	if err != nil {
-		return false, err
-	}
-	filter := fmt.Sprintf("principalId eq '%s' and roleDefinitionId eq '%s'", principalID, roleDefinitionID)
-	reqURL := fmt.Sprintf("%s%s/providers/Microsoft.Authorization/roleAssignmentSchedules?api-version=%s&$filter=%s",
-		armEndpoint, scope, apiVersion, url.QueryEscape(filter))
-
-	resp, err := c.doRequest(ctx, http.MethodGet, reqURL, tok, nil)
-	if err != nil {
-		var apiErr *APIError
-		// Azure returns 400 or 500 here when the caller lacks read access at
-		// the scope. Neither answers the question, so treat both as inactive.
-		if errors.As(err, &apiErr) && (apiErr.StatusCode == 400 || apiErr.StatusCode == 500) {
-			return false, nil
-		}
-		return false, fmt.Errorf("check active status: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, fmt.Errorf("read active check response: %w", err)
-	}
-	if len(body) == 0 {
-		return false, nil
-	}
-
-	var result struct {
-		Value []any `json:"value"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return false, fmt.Errorf("decode active check: %w", err)
-	}
-	return len(result.Value) > 0, nil
 }

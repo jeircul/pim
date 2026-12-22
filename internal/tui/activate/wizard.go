@@ -44,7 +44,7 @@ type Deps struct {
 	LoadActive       func() ([]azure.ActiveAssignment, error)
 	LoadSubs         func(mgID string) ([]azure.ManagementGroup, []azure.Subscription, error)
 	LoadRGs          func(subID string) ([]azure.ResourceGroup, error)
-	Activate         func(role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error)
+	Activate         func(role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error)
 	EligibilityScope string
 	ScheduleID       string
 }
@@ -156,7 +156,7 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 
 	case ConfirmDoneMsg:
 		for _, r := range msg.Results {
-			if r.Err != nil {
+			if r.Err != nil || !r.Outcome.Granted() {
 				continue
 			}
 			w.deps.Store.AddRecentActivation(state.RecentActivation{

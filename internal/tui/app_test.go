@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jeircul/pim/internal/app"
+	"github.com/jeircul/pim/internal/azure"
 	"github.com/jeircul/pim/internal/state"
 	"github.com/jeircul/pim/internal/tui/activate"
 )
@@ -80,5 +81,32 @@ func TestWizardFailure(t *testing.T) {
 		if got := strings.Contains(m.dashboardModel.View(), "no target"); got != favorite {
 			t.Errorf("favorite %v: dashboard shows the error = %v", favorite, got)
 		}
+	}
+}
+
+func TestActivationSummaryReportsTheOutcome(t *testing.T) {
+	result := func(kind azure.OutcomeKind, err error) activate.Result {
+		return activate.Result{RoleName: "Reader", Scope: sub0, Outcome: azure.Outcome{Kind: kind}, Err: err}
+	}
+	at := ": Reader @ " + sub0 + "\n"
+	failed := result(azure.OutcomeOther, errors.New("refused"))
+	tests := []struct {
+		name    string
+		results []activate.Result
+		want    string
+		wantErr bool
+	}{
+		{"activated", []activate.Result{result(azure.OutcomeActivated, nil)}, "activated" + at + azure.RefreshHint + "\n", false},
+		{"pending approval", []activate.Result{result(azure.OutcomePendingApproval, nil)}, "requested, awaiting approval" + at, false},
+		{"already active", []activate.Result{result(azure.OutcomeAlreadyActive, nil)}, "already active, no change" + at, false},
+		{"failed", []activate.Result{failed}, "failed:  Reader @ " + sub0 + " — refused\n", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := buildActivationSummary(tc.results)
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Errorf("summary, err = %q, %v; want %q, error = %v", got, err, tc.want, tc.wantErr)
+			}
+		})
 	}
 }

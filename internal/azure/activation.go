@@ -25,13 +25,14 @@ const errCodeAssignmentExists = "RoleAssignmentExists"
 // requestor has no access at the target scope.
 const errCodeInsufficientPermissions = "InsufficientPermissions"
 
-// ActivateRole submits an activation or extension request at targetScope only.
-// It returns a *WidenRequiredError when Azure refuses a resource group or a
-// resource in one.
-func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justification string, minutes int, targetScope string) (*ScheduleResponse, error) {
+// ActivateRole submits one activation request at targetScope only. The outcome
+// says whether the role is active, because Azure also accepts requests that wait
+// for approval. It returns a *WidenRequiredError when Azure refuses a resource
+// group or a resource in one.
+func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justification string, minutes int, targetScope string) (Outcome, error) {
 	tok, err := c.armToken(ctx)
 	if err != nil {
-		return nil, err
+		return Outcome{}, err
 	}
 	minutes = ClampMinutes(minutes)
 
@@ -40,23 +41,14 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 		scopePath = NormalizeScope(targetScope)
 	}
 	if err := validateScope(scopePath); err != nil {
-		return nil, err
-	}
-
-	active, err := c.isRoleActiveAt(ctx, scopePath, role.RoleDefinitionID, principalID)
-	if err != nil {
-		return nil, err
-	}
-	requestType := "SelfActivate"
-	if active {
-		requestType = "SelfExtend"
+		return Outcome{}, err
 	}
 
 	req := ScheduleRequest{
 		Properties: ScheduleProperties{
 			PrincipalID:                     principalID,
 			RoleDefinitionID:                role.RoleDefinitionID,
-			RequestType:                     requestType,
+			RequestType:                     "SelfActivate",
 			Justification:                   justification,
 			LinkedRoleEligibilityScheduleID: role.EligibilityScheduleID,
 			ScheduleInfo: &ScheduleInfo{
@@ -71,7 +63,7 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
+		return Outcome{}, fmt.Errorf("marshal request: %w", err)
 	}
 
 	requestID := uuid.New().String()
@@ -81,25 +73,34 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 	resp, err := c.doRequest(ctx, http.MethodPut, reqURL, tok, body)
 	if err != nil {
 		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == 400 &&
-			(strings.EqualFold(apiErr.Code, errCodePendingRequest) || strings.EqualFold(apiErr.Code, errCodeAssignmentExists)) {
-			return &ScheduleResponse{}, nil
+		if !errors.As(err, &apiErr) {
+			return Outcome{}, fmt.Errorf("submit activation: %w", err)
 		}
-		if IsResourceGroupScope(scopePath) && errors.As(err, &apiErr) &&
+		if strings.EqualFold(apiErr.Code, errCodeAssignmentExists) {
+			return Outcome{Kind: OutcomeAlreadyActive}, nil
+		}
+		if strings.EqualFold(apiErr.Code, errCodePendingRequest) {
+			return Outcome{Kind: OutcomeAlreadyRequested}, nil
+		}
+		if IsResourceGroupScope(scopePath) &&
 			(IsSubscriptionScope(role.Scope) || IsManagementGroupScope(role.Scope)) &&
 			(strings.EqualFold(apiErr.Code, "AuthorizationFailed") ||
 				strings.EqualFold(apiErr.Code, errCodeInsufficientPermissions)) {
-			return nil, &WidenRequiredError{
+			return Outcome{}, &WidenRequiredError{
 				Requested: scopePath,
 				Wider:     "/subscriptions/" + SubscriptionIDFromScope(scopePath),
 				Err:       err,
 			}
 		}
-		return nil, fmt.Errorf("submit activation: %w", err)
+		return Outcome{}, fmt.Errorf("submit activation: %w", err)
 	}
 	defer resp.Body.Close()
 
-	return decodeScheduleResponse(resp.Body, "decode response")
+	schedResp, err := decodeScheduleResponse(resp.Body, "decode response")
+	if err != nil {
+		return Outcome{}, err
+	}
+	return outcomeFromStatus(schedResp.Properties.Status)
 }
 
 // DeactivateRole submits a role deactivation request.

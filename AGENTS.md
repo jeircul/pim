@@ -92,11 +92,11 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 
 - `linkedRoleEligibilityScheduleId` must be the full ARM resource path, not a bare GUID.
 - Inherited MG-level eligibilities are invisible when re-queried at child scopes.
-- Azure refuses RG- and resource-scope activation with 403 `AuthorizationFailed` or 400 `InsufficientPermissions` (chicken-and-egg). For a subscription or MG eligibility, `ActivateRole` then returns `*azure.WidenRequiredError`; any other code or eligibility gets a plain error. It sends nothing else: the client **never changes the scope it was given**. Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription, and callers then report and record `Wider`. `--yes` never answers the prompt.
-- `roleAssignmentSchedules` GET at RG scope returns 400 or 500 when the caller lacks read access. Both are treated as "not active".
+- Azure refuses RG- and resource-scope activation with 403 `AuthorizationFailed` or 400 `InsufficientPermissions` when the caller has no read access there yet. With `Reader` active on the subscription, Azure accepted an RG activation and gave nothing at the subscription (live test, 2026-12-22). On a refusal for a subscription or MG eligibility, `ActivateRole` returns `*azure.WidenRequiredError`; any other code or eligibility gets a plain error. It sends nothing else: the client **never changes the scope it was given**. Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription, and callers then report `Wider`, and record it when the outcome is granted. `--yes` never answers the prompt.
+- `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet, and `SelfExtend` is an extension request, not a new activation.
 - `GetEligibleRoles` and `GetActiveAssignments` paginate via `nextLink`.
 - `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. The TUI role list shows this order. Never remove the sort.
-- `PendingRoleAssignmentRequest` (HTTP 400) is treated as success at all scopes — the role is already activating.
+- A 201 does not mean the role is active. `ActivateRole` returns an `azure.Outcome` built from `properties.status`: activated, pending, pending approval, or other (a status pim does not know). `RoleAssignmentExists` is already active, and `PendingRoleAssignmentRequest` is already requested. All of these exit 0. A status that ends the request without access (`Denied`, `Failed`, ...) is an error. Only `Outcome.Granted()` (activated or pending) records a recent activation and prints `azure.RefreshHint`.
 - **MG/subscription ARM paths are flat (hard constraint).** `/providers/Microsoft.Management/managementGroups/{id}` and `/subscriptions/{guid}` are structurally unrelated strings — `ScopeIsChildOf` cannot cross this boundary. A subscription is semantically a child of an MG but never a string-path child. Never infer MG→subscription parentage from scope strings alone.
 - **`$getAllChildren=true` is headless-only.** Per-node timeout is 45 s (`mgNodeTimeoutDefault` in `discovery.go`, override with `PIM_MG_NODE_TIMEOUT`). On enterprise tenants deep MG trees can still stall — nodes run concurrently under a shared semaphore so the budget doesn't multiply linearly, but a genuinely slow subtree can still exceed it. Never call `ListAllSubscriptionsUnderMG` synchronously in an interactive path (TUI render, dashboard shortcut, favorite activation). Favorites carry pre-resolved `scope` + `schedule_id` instead.
 - **`EligibilityScheduleID` is the canonical activation key.** It is globally unique per (principal, role definition, eligibility scope) and is what `ActivateRole` sends in `linkedRoleEligibilityScheduleID`. When known, select roles by exact ID match — never by name/scope heuristics. `pim search --output toml` always emits it; users should never hand-write it.
@@ -157,10 +157,10 @@ See `.agents/skills/golang/references/mg-search.md` for the full design referenc
 
 ## Recent behaviour
 
-- `R` from the dashboard opens the recent activations screen (last 10 successful activations).
+- `R` from the dashboard opens the recent activations screen (last 10 activations that gave access).
 - Each entry stores `Role`, `Scope` (resolved target), `EligibilityScope` (ARM eligibility path), `ScheduleID`, `Duration`, `Justification`, `ActivatedAt`.
 - Pressing Enter builds a `Favorite` with the recorded `Scope` as the target. `ScheduleID` and `EligibilityScope` only pick the role. Using `EligibilityScope` as the target would widen a subscription activation to its management group.
-- Populated from both TUI (`ConfirmDoneMsg`) and headless (`AddRecentActivation` in `run.go`) success paths only — failed activations are never recorded.
+- Populated from both TUI (`ConfirmDoneMsg`) and headless (`AddRecentActivation` in `run.go`), and only when `Outcome.Granted()` is true. A failed activation, a request that waits for approval and a role that was already active are never recorded.
 
 ## Skills
 

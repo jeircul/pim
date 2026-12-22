@@ -22,7 +22,7 @@ type ClientAPI interface {
 	GetCurrentUser(ctx context.Context) (*azure.User, error)
 	GetActiveAssignments(ctx context.Context) ([]azure.ActiveAssignment, error)
 	GetEligibleRoles(ctx context.Context) ([]azure.Role, error)
-	ActivateRole(ctx context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error)
+	ActivateRole(ctx context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error)
 	DeactivateRole(ctx context.Context, assignment azure.ActiveAssignment, principalID string) (*azure.ScheduleResponse, error)
 	ListAllSubscriptionsUnderMG(ctx context.Context, mgID string) ([]azure.Subscription, map[string]string, []string, error)
 }
@@ -148,14 +148,15 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 	}
 
 	var lastErr error
+	granted := false
 	for _, target := range targets {
 		scope := target.Scope
-		_, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+		outcome, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
 		var widen *azure.WidenRequiredError
 		if errors.As(err, &widen) {
 			if cfg.AllowWiden {
 				scope = widen.Wider
-				_, err = client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+				outcome, err = client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
 			} else {
 				err = fmt.Errorf("%w; to activate the whole subscription, rerun with --allow-widen", err)
 			}
@@ -170,9 +171,13 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 			continue
 		}
 		if widen != nil {
-			fmt.Fprintf(os.Stderr, "widened: requested %s, activated at %s\n", widen.Requested, scope)
+			fmt.Fprintf(os.Stderr, "widened: requested %s, %s at %s\n", widen.Requested, outcome, scope)
 		}
-		fmt.Fprintf(out, "Activated: %s @ %s for %s\n", target.Role.RoleName, scope, timeStr)
+		fmt.Fprintln(out, outcomeLine(outcome, target.Role.RoleName, scope, timeStr))
+		if !outcome.Granted() {
+			continue
+		}
+		granted = true
 		a.Store.AddRecentActivation(state.RecentActivation{
 			Role:             target.Role.RoleName,
 			Scope:            scope,
@@ -185,6 +190,9 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 		})
 	}
 
+	if granted {
+		fmt.Fprintln(os.Stderr, azure.RefreshHint)
+	}
 	if lastErr != nil {
 		a.Store.AddRecentJustification(cfg.Justification)
 		_ = a.Store.SaveState()
@@ -193,6 +201,19 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 
 	a.Store.AddRecentJustification(cfg.Justification)
 	return a.Store.SaveState()
+}
+
+func outcomeLine(outcome azure.Outcome, roleName, scope, duration string) string {
+	phrase := outcome.String()
+	line := fmt.Sprintf("%s%s: %s @ %s", strings.ToUpper(phrase[:1]), phrase[1:], roleName, scope)
+	switch outcome.Kind {
+	case azure.OutcomeAlreadyActive:
+		return line + "; see pim status"
+	case azure.OutcomeAlreadyRequested:
+		return line
+	default:
+		return line + " for " + duration
+	}
 }
 
 func isCoverageError(err error) bool {

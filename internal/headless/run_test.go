@@ -24,6 +24,7 @@ type mockClient struct {
 	eligible      []azure.Role
 	eligibleErr   error
 	activateErr   error
+	outcome       azure.Outcome
 	refuseRG      bool
 	activated     []string
 	deactivateErr error
@@ -46,19 +47,22 @@ func (m *mockClient) GetEligibleRoles(_ context.Context) ([]azure.Role, error) {
 	return m.eligible, m.eligibleErr
 }
 
-func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error) {
+func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error) {
 	m.activated = append(m.activated, targetScope)
 	if m.activateErr != nil {
-		return nil, m.activateErr
+		return azure.Outcome{}, m.activateErr
 	}
 	if m.refuseRG && azure.IsResourceGroupScope(targetScope) {
-		return nil, &azure.WidenRequiredError{
+		return azure.Outcome{}, &azure.WidenRequiredError{
 			Requested: targetScope,
 			Wider:     "/subscriptions/" + azure.SubscriptionIDFromScope(targetScope),
 			Err:       &azure.APIError{StatusCode: 403, Code: "AuthorizationFailed", Message: "refused"},
 		}
 	}
-	return &azure.ScheduleResponse{}, nil
+	if m.outcome == (azure.Outcome{}) {
+		return azure.Outcome{Kind: azure.OutcomeActivated}, nil
+	}
+	return m.outcome, nil
 }
 
 func (m *mockClient) DeactivateRole(_ context.Context, assignment azure.ActiveAssignment, principalID string) (*azure.ScheduleResponse, error) {
@@ -560,6 +564,18 @@ func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
 	}
 }
 
+func captureActivate(t *testing.T, a *app.App, client *mockClient) (stdout, stderr string, err error) {
+	t.Helper()
+	stderr, _ = captureOutput(t, func(w io.Writer) error {
+		orig := os.Stderr
+		os.Stderr = w.(*os.File)
+		defer func() { os.Stderr = orig }()
+		stdout, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, client.user, w) })
+		return nil
+	})
+	return stdout, stderr, err
+}
+
 func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 	const rg = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/my-rg"
 	user := &azure.User{ID: "uid-1"}
@@ -575,9 +591,9 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 	}{
 		{name: "refused", refuseRG: true, wantActivated: []string{rg}, wantStderr: "activate Reader@" + rg, wantErr: "rerun with --allow-widen"},
 		{name: "refused, --allow-widen", allowWiden: true, refuseRG: true, wantActivated: []string{rg, testSub}, wantRecorded: []string{testSub},
-			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n"},
+			wantOut: "Activated: Reader @ " + testSub + " for 1h\n", wantStderr: "widened: requested " + rg + ", activated at " + testSub + "\n" + azure.RefreshHint + "\n"},
 		{name: "accepted, --allow-widen", allowWiden: true, wantActivated: []string{rg}, wantRecorded: []string{rg},
-			wantOut: "Activated: Reader @ " + rg + " for 1h\n"},
+			wantOut: "Activated: Reader @ " + rg + " for 1h\n", wantStderr: azure.RefreshHint + "\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -587,15 +603,7 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 			})
 			client := &mockClient{user: user, eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")}, refuseRG: tc.refuseRG}
 
-			var out string
-			var err error
-			stderr, _ := captureOutput(t, func(w io.Writer) error {
-				orig := os.Stderr
-				os.Stderr = w.(*os.File)
-				defer func() { os.Stderr = orig }()
-				out, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, user, w) })
-				return nil
-			})
+			out, stderr, err := captureActivate(t, a, client)
 
 			if !slices.Equal(client.activated, tc.wantActivated) {
 				t.Errorf("activated %q, want %q", client.activated, tc.wantActivated)
@@ -610,7 +618,7 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 			if out != tc.wantOut {
 				t.Errorf("stdout = %q, want %q", out, tc.wantOut)
 			}
-			if !strings.HasPrefix(stderr, tc.wantStderr) || (tc.wantStderr == "" && stderr != "") {
+			if !strings.HasPrefix(stderr, tc.wantStderr) {
 				t.Errorf("stderr = %q, want %q", stderr, tc.wantStderr)
 			}
 			if tc.wantErr == "" {
@@ -619,9 +627,57 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 				}
 				return
 			}
+			if strings.Contains(stderr, azure.RefreshHint) {
+				t.Errorf("stderr = %q, want no refresh hint after a refusal", stderr)
+			}
 			var widen *azure.WidenRequiredError
 			if !errors.As(err, &widen) || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("error = %v, want a WidenRequiredError with %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunActivateReportsTheOutcome(t *testing.T) {
+	const rg = testSub + "/resourcegroups/my-rg"
+	hint := azure.RefreshHint + "\n"
+	at := ": Reader @ " + testSub
+	tests := []struct {
+		name       string
+		scope      string
+		outcome    azure.Outcome
+		wantOut    string
+		wantStderr string
+		wantRecord bool
+	}{
+		{"activated", testSub, azure.Outcome{Kind: azure.OutcomeActivated}, "Activated" + at + " for 1h\n", hint, true},
+		{"pending", testSub, azure.Outcome{Kind: azure.OutcomePending}, "Requested, not active yet" + at + " for 1h\n", hint, true},
+		{"pending approval", testSub, azure.Outcome{Kind: azure.OutcomePendingApproval}, "Requested, awaiting approval" + at + " for 1h\n", "", false},
+		{"already active", testSub, azure.Outcome{Kind: azure.OutcomeAlreadyActive}, "Already active, no change" + at + "; see pim status\n", "", false},
+		{"already requested", testSub, azure.Outcome{Kind: azure.OutcomeAlreadyRequested}, "Already requested, no change" + at + "\n", "", false},
+		{"unknown status", testSub, azure.Outcome{Status: "New"}, `Requested, unknown Azure status "New"` + at + " for 1h\n", "", false},
+		{"widened, pending approval", rg, azure.Outcome{Kind: azure.OutcomePendingApproval}, "Requested, awaiting approval" + at + " for 1h\n",
+			"widened: requested " + rg + ", requested, awaiting approval at " + testSub + "\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, app.Config{
+				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{tc.scope}, TimeStr: "1h", Justification: "test", AllowWiden: true,
+			})
+			client := &mockClient{user: &azure.User{ID: "uid-1"}, eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")},
+				refuseRG: true, outcome: tc.outcome}
+			out, stderr, err := captureActivate(t, a, client)
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if out != tc.wantOut {
+				t.Errorf("stdout = %q, want %q", out, tc.wantOut)
+			}
+			if stderr != tc.wantStderr {
+				t.Errorf("stderr = %q, want %q", stderr, tc.wantStderr)
+			}
+			if n := len(a.Store.RecentActivations()); (n == 1) != tc.wantRecord {
+				t.Errorf("recorded %d activations, want a record = %v", n, tc.wantRecord)
 			}
 		})
 	}

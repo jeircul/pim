@@ -31,8 +31,8 @@ func (m *searchMock) GetActiveAssignments(_ context.Context) ([]azure.ActiveAssi
 func (m *searchMock) GetEligibleRoles(_ context.Context) ([]azure.Role, error) {
 	return m.eligibleRoles, nil
 }
-func (m *searchMock) ActivateRole(_ context.Context, _ azure.Role, _, _ string, _ int, _ string) (*azure.ScheduleResponse, error) {
-	return nil, nil
+func (m *searchMock) ActivateRole(_ context.Context, _ azure.Role, _, _ string, _ int, _ string) (azure.Outcome, error) {
+	return azure.Outcome{}, nil
 }
 func (m *searchMock) DeactivateRole(_ context.Context, _ azure.ActiveAssignment, _ string) (*azure.ScheduleResponse, error) {
 	return nil, nil
@@ -68,7 +68,7 @@ func (m *perMGErrorMock) GetActiveAssignments(ctx context.Context) ([]azure.Acti
 func (m *perMGErrorMock) GetEligibleRoles(ctx context.Context) ([]azure.Role, error) {
 	return m.base.GetEligibleRoles(ctx)
 }
-func (m *perMGErrorMock) ActivateRole(ctx context.Context, r azure.Role, a, b string, d int, j string) (*azure.ScheduleResponse, error) {
+func (m *perMGErrorMock) ActivateRole(ctx context.Context, r azure.Role, a, b string, d int, j string) (azure.Outcome, error) {
 	return m.base.ActivateRole(ctx, r, a, b, d, j)
 }
 func (m *perMGErrorMock) DeactivateRole(ctx context.Context, a azure.ActiveAssignment, s string) (*azure.ScheduleResponse, error) {
@@ -750,8 +750,8 @@ func (m *perMGCallMock) GetActiveAssignments(_ context.Context) ([]azure.ActiveA
 func (m *perMGCallMock) GetEligibleRoles(_ context.Context) ([]azure.Role, error) {
 	return nil, nil
 }
-func (m *perMGCallMock) ActivateRole(_ context.Context, _ azure.Role, _, _ string, _ int, _ string) (*azure.ScheduleResponse, error) {
-	return nil, nil
+func (m *perMGCallMock) ActivateRole(_ context.Context, _ azure.Role, _, _ string, _ int, _ string) (azure.Outcome, error) {
+	return azure.Outcome{}, nil
 }
 func (m *perMGCallMock) DeactivateRole(_ context.Context, _ azure.ActiveAssignment, _ string) (*azure.ScheduleResponse, error) {
 	return nil, nil
