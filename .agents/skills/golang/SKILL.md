@@ -1,154 +1,69 @@
 ---
 name: golang
 description: >
-  Go coding conventions for the pim project — Azure PIM TUI CLI.
+  Go coding conventions for the pim project, an Azure PIM TUI CLI.
   Use when writing, reviewing, or fixing Go code, or writing tests.
 tags: [go, bubbletea, azure, tui, pim]
 version: "1.0"
 ---
 
-# Go Conventions — pim
+# Go conventions for pim
 
-## Project snapshot
+`AGENTS.md` holds the project rules, the layout, the workflow and the Azure quirks. This file adds the Go style.
 
-- **Module**: `github.com/jeircul/pim` | **Go**: 1.27.5
-- **TUI**: `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`, `charm.land/huh/v2`
-- **Azure**: `azidentity` + `azcore` + raw REST (no ARM SDK for PIM)
-- **Persistence**: TOML via `github.com/BurntSushi/toml`
-- **Structure**: `internal/` only — no `pkg/`; CLI flags hand-rolled, no Cobra/urfave
+| Read | For |
+|---|---|
+| `references/patterns.md` | Bubble Tea v2, theme, dependency injection, state, tests |
+| `references/anti-patterns.md` | wrong and right, side by side |
+| `references/azure-pim-api.md` | endpoints, request bodies, status values, observed refusals |
+| `references/mg-search.md` | management group expansion and `pim search` output |
 
 ## Code style
 
-- Early returns; guard clauses over nested `if`
-- No globals — inject deps via params or struct fields
-- No inline comments in function bodies; godoc on all exported symbols
-- Imports: 3 groups — stdlib / external / `github.com/jeircul/pim/internal/...`
-- Single-letter receivers matching type: `c *Client`, `m AppModel`, `s *Store`
-- Initialisms stay uppercase: `URL`, `ID`, `PIM`, `API`
-- Anonymous funcs: max 5 lines; extract if longer
+- No mutable globals. Pass dependencies as parameters or struct fields.
+- Imports: stdlib first, then external modules, then `github.com/jeircul/pim/internal/...`.
+- Single-letter receivers that match the type: `c *Client`, `m AppModel`, `s *Store`.
+- Initialisms stay uppercase: `URL`, `ID`, `PIM`, `API`.
+- Keep closures short. Extract logic that needs its own test.
+- Prefer `slices`, `cmp`, `strings.Lines`, `strings.SplitSeq` and `wg.Go` over hand-written loops.
 
-## Error handling
+## Errors
 
-```go
-// Wrap with context noun (no "failed to" prefix):
-return fmt.Errorf("decode user: %w", err)
-
-// Handle once — return OR log, never both.
-// Lowercase, no trailing period.
-```
-
-## Go 1.27 patterns to prefer
-
-- `iter.Seq` / `iter.Seq2` for iterators; range-over-func
-- `omitzero` struct tag for JSON/TOML zero-value omission
-- `strings.Lines` for line iteration
-- `testing.T.Context()` in tests
+- Wrap with a noun phrase, lowercase, no trailing period: `fmt.Errorf("decode roles: %w", err)`.
+- Handle an error once: return it or print it, never both.
+- A caller that must react gets a typed error: `*azure.APIError`, `*azure.WidenRequiredError`, or one from `internal/resolve/errors.go`.
 
 ## Interfaces
 
-```go
-// Define in the consumer package, not the implementer.
-// Compile-time check:
-var _ MyInterface = (*MyType)(nil)
-// Never pointer to interface: use T, not *T for interface vars.
-```
+- Define an interface in the package that consumes it, for example `headless.ClientAPI`.
+- Add a compile-time check: `var _ ClientAPI = (*azure.Client)(nil)`.
 
 ## Concurrency
 
-- Document goroutine lifetimes; always provide a stop mechanism
-- Channel size: 0 (synchronous) or 1 (single-item buffer) only
-- Copy slices/maps at API boundaries — do not retain caller's slice
-
-## Bubble Tea v2
-
-> Full patterns in `references/patterns.md`
-
-```go
-// View() returns tea.View, not string:
-func (m Model) View() tea.View {
-    v := tea.NewView(content)
-    v.AltScreen = true
-    v.WindowTitle = "pim"
-    return v
-}
-
-// Key messages use KeyPressMsg (v2):
-case tea.KeyPressMsg:
-    if msg.String() == "q" { ... }
-
-// Adaptive theme from background detection:
-case tea.BackgroundColorMsg:
-    m.theme = styles.NewTheme(msg.IsDark())
-
-// Lip Gloss v2 — LightDark helper:
-ld := lipgloss.LightDark(isDark)
-accent := ld(lipgloss.Color("#0066cc"), lipgloss.Color("#00ccff"))
-// accent is color.Color — not lipgloss.Style; use as .Foreground(accent)
-```
+- Every goroutine has a clear end: a `WaitGroup`, an `errgroup`, or a context.
+- Channel size is 0 or 1. The exceptions are a semaphore and a fan-in with a known number of sends.
+- Copy slices and maps at API boundaries, as `Store.Favorites` does.
 
 ## Azure client
 
-> Full patterns in `references/patterns.md`
-> Azure PIM REST API reference (endpoints, request bodies, scoped-down activation) in `references/azure-pim-api.md`
-
 ```go
-// Key signatures — memorise these:
-client.PrincipalID() (string, error)
-client.GetEligibleRoles() ([]Role, error)
-client.GetActiveAssignments(principalID string) ([]ActiveAssignment, error)
-client.ActivateRole(role Role, principalID, justification string, minutes int, targetScope string) (Outcome, error)
-client.DeactivateRole(assignment ActiveAssignment, principalID string) (*ScheduleResponse, error)
-
-// PrincipalID() reads the oid claim of the ARM token. It sends no request, and pim never calls Graph.
-// armToken() (internal) reads through cachingCredential: in memory only, one az launch per run.
-// Activation (headless and TUI): resolve.Resolve() returns targets at the named scope only.
-// The TUI passes a nil MGLookup, so several MG candidates return AmbiguousError.
-// Use pim search --output toml to get scope = /subscriptions/<guid> for any role.
-// pim search pipeline:
-// buildSearchHits() returns ([]SearchHit, subRoleMap, error)
-// subRoleMap[strings.ToLower(subID)][strings.ToLower(roleName)] = azure.Role
-// tomlFromHits() consumes both — direct O(1) lookup, no MG ID reconstruction.
-// See references/mg-search.md for full design contract.
+func NewClient(version string) (*Client, error)
+func (c *Client) PrincipalID(ctx context.Context) (string, error)
+func (c *Client) GetEligibleRoles(ctx context.Context) ([]Role, error)
+func (c *Client) GetActiveAssignments(ctx context.Context) ([]ActiveAssignment, error)
+func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justification string, minutes int, targetScope string) (Outcome, error)
+func (c *Client) DeactivateRole(ctx context.Context, assignment ActiveAssignment, principalID string) (*ScheduleResponse, error)
+func (c *Client) ListManagementGroupChildren(ctx context.Context, mgID string) ([]ManagementGroup, []Subscription, error)
+func (c *Client) ListEligibleResourceGroups(ctx context.Context, subscriptionID string) ([]ResourceGroup, error)
+func (c *Client) ListAllSubscriptionsUnderMG(ctx context.Context, mgID string) (subs []Subscription, parents map[string]string, warnings []string, err error) // headless only
 ```
 
-## Testing
+## Tests
 
-```go
-// Table-driven; stdlib only (no testify):
-tests := []struct {
-    name string
-    input string
-    want string
-}{
-    {"empty", "", ""},
-}
-for _, tc := range tests {
-    t.Run(tc.name, func(t *testing.T) {
-        got := fn(tc.input)
-        if got != tc.want {
-            t.Errorf("fn(%q) = %q, want %q", tc.input, got, tc.want)
-        }
-    })
-}
-```
+- Stdlib only. Use table-driven tests with `t.Run`, `t.Context()` and `t.TempDir()`.
+- A failure message names the input, the result and the expected value: `t.Errorf("fn(%q) = %q, want %q", in, got, want)`.
+- `task test` runs `go test -race ./...`.
 
-## Workflow
+## Lint (optional)
 
-```
-task fmt    # gofmt + goimports
-task test   # go test ./...
-task build  # go build
-```
-
-- Run `task fmt && task test` before every commit
-- Diffs must be focused — never touch files unrelated to the task
-- Delete obsolete code immediately after replacing it
-- No new markdown docs unless explicitly requested
-
-## What NOT to do
-
-See `references/anti-patterns.md` for a full list with corrections.
-
-**TL;DR**: no Cobra/urfave, no `pkg/`, no testify, no logging libs, no `View()` returning string,
-no pointer-to-interface, no globals, no silenced errors, no inline comments.
-- Search/MG expansion anti-patterns: `references/anti-patterns.md` §Search / MG expansion
+`scripts/golangci-lint.yml` is a golangci-lint config. CI does not run it.
