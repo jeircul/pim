@@ -147,9 +147,13 @@ func (m Model) updateEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.editFld--
 		}
 	case "enter":
+		var err error
 		if m.editIdx == -1 {
-			m.store.UpsertFavorite(m.edit)
-		} else if err := m.store.ReplaceFavorite(m.editIdx, m.edit); err != nil {
+			err = m.store.AddFavorite(m.edit)
+		} else {
+			err = m.store.ReplaceFavorite(m.editIdx, m.edit)
+		}
+		if err != nil {
 			m.saveErr = err
 			return m, nil
 		}

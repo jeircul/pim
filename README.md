@@ -300,7 +300,7 @@ key               = 2
 ```
 
 - `scope` is where pim activates the role. `schedule_id` names the eligibility that allows it.
-- Give each favorite its own `label`. A new favorite with the label of an existing one replaces it, and pim deletes by label. An edit cannot take the label of another favorite.
+- Give each favorite its own `label`. pim deletes a favorite by its label, and the favorites screen refuses a label that another favorite has.
 - The dashboard key activates a favorite at once when `role`, `scope`, `duration` and `justification` are set. The result shows on the dashboard.
 - For a favorite with a missing field, the dashboard key shows an error. Press `f` and select the favorite: the wizard then asks for the field.
 - The favorites screen (`f`) rewrites `config.toml` when you save, and drops your comments.

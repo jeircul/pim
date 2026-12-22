@@ -18,7 +18,9 @@ func newTestModel(t *testing.T, favs ...state.Favorite) Model {
 		t.Fatal(err)
 	}
 	for _, f := range favs {
-		store.UpsertFavorite(f)
+		if err := store.AddFavorite(f); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return New(styles.NewTheme(true), styles.DefaultKeyMap, store)
 }
@@ -69,6 +71,24 @@ func TestRenameReplacesTheFavorite(t *testing.T) {
 				t.Errorf("view does not contain %q:\n%s", tc.view, view)
 			}
 		})
+	}
+}
+
+func TestNewFavoriteRefusesALabelInUse(t *testing.T) {
+	have := state.Favorite{Label: "a", Role: "Reader", Key: 1}
+	m := typeText(newTestModel(t, have), "na")
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := m.store.Favorites(); !slices.Equal(got, []state.Favorite{have}) {
+		t.Errorf("favorites = %+v, want only %+v", got, have)
+	}
+	if view := m.View(); !m.Editing() || !strings.Contains(view, `label "a" is in use`) {
+		t.Errorf("editing = %v, want the editor with the error:\n%s", m.Editing(), view)
+	}
+
+	m = typeText(m, "b")
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := m.store.Favorites(); m.Editing() || !slices.Equal(got, []state.Favorite{have, {Label: "ab"}}) {
+		t.Errorf("editing = %v, favorites = %+v; want the list with a second favorite", m.Editing(), got)
 	}
 }
 

@@ -102,7 +102,9 @@ func TestActivationRouting(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newTestApp(t, app.Config{})
-			m.a.Store.UpsertFavorite(state.Favorite{Label: "my-favorite", Role: "Reader", Scope: sub0, Duration: "1h", Justification: "test", Key: 1})
+			if err := m.a.Store.AddFavorite(state.Favorite{Label: "my-favorite", Role: "Reader", Scope: sub0, Duration: "1h", Justification: "test", Key: 1}); err != nil {
+				t.Fatal(err)
+			}
 			m.a.Store.AddRecentActivation(state.RecentActivation{Role: "Reader", Scope: sub0, Duration: "1h", Justification: "test"})
 			m, _ = send(t, m, userReadyMsg{principalID: "p"})
 

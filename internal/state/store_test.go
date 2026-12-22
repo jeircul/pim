@@ -32,8 +32,12 @@ func TestStoreFavorites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.UpsertFavorite(Favorite{Label: "prod", Role: "Reader", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1})
-	s.UpsertFavorite(Favorite{Label: "dev", Role: "Owner", Scope: "/subscriptions/xyz", Duration: "2h", Justification: "test reason", Key: 2})
+	if err := s.AddFavorite(Favorite{Label: "prod", Role: "Reader", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddFavorite(Favorite{Label: "dev", Role: "Owner", Scope: "/subscriptions/xyz", Duration: "2h", Justification: "test reason", Key: 2}); err != nil {
+		t.Fatal(err)
+	}
 
 	f, ok := s.FavoriteByKey(1)
 	if !ok || f.Label != "prod" {
@@ -41,7 +45,9 @@ func TestStoreFavorites(t *testing.T) {
 	}
 
 	// Update
-	s.UpsertFavorite(Favorite{Label: "prod", Role: "Contributor", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1})
+	if err := s.ReplaceFavorite(0, Favorite{Label: "prod", Role: "Contributor", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1}); err != nil {
+		t.Fatal(err)
+	}
 	f, _ = s.FavoriteByKey(1)
 	if f.Role != "Contributor" {
 		t.Fatalf("expected updated role Contributor, got %q", f.Role)
@@ -124,7 +130,9 @@ func TestStoreConfigPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.UpsertFavorite(Favorite{Label: "test", Role: "Reader", Scope: "/sub/abc", Duration: "1h", Justification: "test reason", Key: 3})
+	if err := s.AddFavorite(Favorite{Label: "test", Role: "Reader", Scope: "/sub/abc", Duration: "1h", Justification: "test reason", Key: 3}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SaveConfig(); err != nil {
 		t.Fatal(err)
 	}

@@ -243,17 +243,22 @@ func (s *Store) FavoriteByKey(key int) (Favorite, bool) {
 	return Favorite{}, false
 }
 
-// UpsertFavorite adds or replaces a favorite by label.
-func (s *Store) UpsertFavorite(f Favorite) {
+// AddFavorite appends f. It refuses a label that another favorite has.
+func (s *Store) AddFavorite(f Favorite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, existing := range s.Config.Favorites {
-		if existing.Label == f.Label {
-			s.Config.Favorites[i] = f
-			return
-		}
+	if err := s.checkLabel(f.Label); err != nil {
+		return err
 	}
 	s.Config.Favorites = append(s.Config.Favorites, f)
+	return nil
+}
+
+func (s *Store) checkLabel(label string) error {
+	if slices.ContainsFunc(s.Config.Favorites, func(f Favorite) bool { return f.Label == label }) {
+		return fmt.Errorf("label %q is in use by another favorite", label)
+	}
+	return nil
 }
 
 // ReplaceFavorite replaces the favorite at index i of Favorites with f. It
@@ -267,9 +272,10 @@ func (s *Store) ReplaceFavorite(i int, f Favorite) error {
 		return fmt.Errorf("replace favorite %d of %d: no such favorite", i, len(s.Config.Favorites))
 	}
 	old := s.Config.Favorites[i]
-	if f.Label != old.Label &&
-		slices.ContainsFunc(s.Config.Favorites, func(o Favorite) bool { return o.Label == f.Label }) {
-		return fmt.Errorf("label %q is in use by another favorite", f.Label)
+	if f.Label != old.Label {
+		if err := s.checkLabel(f.Label); err != nil {
+			return err
+		}
 	}
 	if f.Role != old.Role || f.Scope != old.Scope {
 		f.ScheduleID = ""
