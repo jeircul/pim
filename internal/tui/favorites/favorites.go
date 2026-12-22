@@ -208,7 +208,7 @@ func (m Model) deleteChar(f state.Favorite, fld editField) state.Favorite {
 
 func (m Model) appendChar(f state.Favorite, fld editField, ch string) state.Favorite {
 	if fld == fieldKey {
-		if ch >= "0" && ch <= "9" {
+		if len(ch) == 1 && ch[0] >= '0' && ch[0] <= '9' {
 			f.Key = int(ch[0] - '0')
 		}
 		return f

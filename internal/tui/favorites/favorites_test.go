@@ -190,6 +190,15 @@ func TestDeleteCharKeyFieldLeavesLabelIntact(t *testing.T) {
 	}
 }
 
+func TestKeyFieldTakesOneDigit(t *testing.T) {
+	var m Model
+	for ch, want := range map[string]int{"0": 0, "5": 5, "9": 9, "5x": 1, "12": 1, "x": 1, "": 1} {
+		if got := m.appendChar(state.Favorite{Key: 1}, fieldKey, ch).Key; got != want {
+			t.Errorf("Key = %d after %q, want %d", got, ch, want)
+		}
+	}
+}
+
 func TestEditFieldRoundTrip(t *testing.T) {
 	tests := []struct {
 		name string
