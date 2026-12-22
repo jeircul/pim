@@ -40,12 +40,11 @@ signing, and ship an SPDX SBOM for every archive. The checksum file is the
 signed artifact, and it covers every other file in the release.
 
 ```sh
-# Download the checksum file, its signature and its certificate
+# Download the checksum file and its Sigstore bundle (signature and certificate)
 gh release download vX.Y.Z --pattern 'pim_checksums.txt*'
 
 cosign verify-blob pim_checksums.txt \
-  --signature pim_checksums.txt.sig \
-  --certificate pim_checksums.txt.pem \
+  --bundle pim_checksums.txt.sigstore.json \
   --certificate-identity-regexp 'https://github.com/jeircul/pim/.github/workflows/release.yml@.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
