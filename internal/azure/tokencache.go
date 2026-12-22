@@ -33,12 +33,8 @@ func newCachingCredential(inner azcore.TokenCredential) *cachingCredential {
 }
 
 // GetToken returns the cached token for the scopes and tenant in opts, or
-// fetches one. A claims challenge always fetches, because it rejects the token
-// that the cache holds.
+// fetches one.
 func (c *cachingCredential) GetToken(ctx context.Context, opts policy.TokenRequestOptions) (azcore.AccessToken, error) {
-	if opts.Claims != "" {
-		return c.inner.GetToken(ctx, opts)
-	}
 	select {
 	case c.lock <- struct{}{}:
 	case <-ctx.Done():

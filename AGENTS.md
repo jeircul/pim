@@ -17,7 +17,7 @@ internal/app/        CLI flag parsing, app composition, ctx setup
 internal/azure/      PIM REST client (client/roles/activation/discovery), errors, scopes, duration
 internal/state/      TOML config + state with mutex-guarded Store
 internal/resolve/    role + scope filters to activation targets (pure, used by headless and the TUI)
-internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go)
+internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go) + stderr progress (progress.go)
 internal/completion/ shell completion script generators (bash/zsh/fish)
 internal/tui/        Bubble Tea screens
   activate/          4-step wizard
@@ -94,13 +94,15 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - Inherited MG-level eligibilities are invisible when re-queried at child scopes.
 - Azure refuses RG- and resource-scope activation with 403 `AuthorizationFailed` or 400 `InsufficientPermissions` when the caller has no read access there yet. With `Reader` active on the subscription, Azure accepted an RG activation and gave nothing at the subscription (live test, 2026-12-22). On a refusal for a subscription or MG eligibility, `ActivateRole` returns `*azure.WidenRequiredError`; any other code or eligibility gets a plain error. It sends nothing else: the client **never changes the scope it was given**. Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription, and callers then report `Wider`, and record it when the outcome is granted. `--yes` never answers the prompt.
 - `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet, and `SelfExtend` is an extension request, not a new activation.
+- `doRequest` repeats only a GET on 500, 502, 503, 504 or a transport error (3 tries). Never repeat a PUT after one of these: Azure may have accepted it. A 429 is repeated for every method.
 - The Azure CLI and PowerShell credentials start a process on every token request. `newClient` wraps the credential in `cachingCredential`, so a run starts one. The cache is in memory only: never write a token to disk.
 - `PrincipalID` reads the `oid` claim of the ARM token. pim sends requests to ARM only: never add a Graph call for the identity. Headless resolves the identity only for `activate` and `deactivate`.
+- `GetEligibleRoles` lists `roleEligibilityScheduleInstances`, because `roleEligibilitySchedules` also includes eligibilities that start in the future. `EligibilityScheduleID` is `properties.roleEligibilityScheduleId`, never the instance `id`. A row without it is skipped, so no PUT goes out without the link.
 - `GetEligibleRoles` and `GetActiveAssignments` paginate via `nextLink`.
 - `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. The TUI role list shows this order. Never remove the sort.
 - A 201 does not mean the role is active. `ActivateRole` returns an `azure.Outcome` built from `properties.status`: activated, pending, pending approval, or other (a status pim does not know). `RoleAssignmentExists` is already active, and `PendingRoleAssignmentRequest` is already requested. All of these exit 0. A status that ends the request without access (`Denied`, `Failed`, ...) is an error. Only `Outcome.Granted()` (activated or pending) records a recent activation and prints `azure.RefreshHint`.
 - **MG/subscription ARM paths are flat (hard constraint).** `/providers/Microsoft.Management/managementGroups/{id}` and `/subscriptions/{guid}` are structurally unrelated strings — `ScopeIsChildOf` cannot cross this boundary. A subscription is semantically a child of an MG but never a string-path child. Never infer MG→subscription parentage from scope strings alone.
-- **`$getAllChildren=true` is headless-only.** Per-node timeout is 45 s (`mgNodeTimeoutDefault` in `discovery.go`, override with `PIM_MG_NODE_TIMEOUT`). On enterprise tenants deep MG trees can still stall — nodes run concurrently under a shared semaphore so the budget doesn't multiply linearly, but a genuinely slow subtree can still exceed it. Never call `ListAllSubscriptionsUnderMG` synchronously in an interactive path (TUI render, dashboard shortcut, favorite activation). Favorites carry pre-resolved `scope` + `schedule_id` instead.
+- **MG expansion is headless-only.** `eligibleChildResources` returns only the direct children of an MG, with or without `$getAllChildren=true` (live test, 2026-12-22), so `ListAllSubscriptionsUnderMG` sends one request per MG node. The `Client` keeps each node result in memory, so MGs with a shared subtree query it once; it does not keep a failure. Per-node timeout is 45 s (`mgNodeTimeoutDefault` in `discovery.go`, override with `PIM_MG_NODE_TIMEOUT`). On enterprise tenants deep MG trees can still stall — nodes run concurrently under a shared semaphore so the budget doesn't multiply linearly, but a genuinely slow subtree can still exceed it. Never call `ListAllSubscriptionsUnderMG` synchronously in an interactive path (TUI render, dashboard shortcut, favorite activation). Favorites carry pre-resolved `scope` + `schedule_id` instead.
 - **`EligibilityScheduleID` is the canonical activation key.** It is globally unique per (principal, role definition, eligibility scope) and is what `ActivateRole` sends in `linkedRoleEligibilityScheduleID`. When known, select roles by exact ID match — never by name/scope heuristics. `pim search --output toml` always emits it; users should never hand-write it.
 
 Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
@@ -150,6 +152,14 @@ by hand.
 
 **MG timeout behaviour:** inaccessible MG nodes are skipped as stderr warnings —
 not fatal. Results are partial but correct for the nodes that responded.
+
+**Progress:** headless activate and `pim search` report slow steps with `progressf`, on
+stderr and only when stderr is a terminal. Scripts and pipes see no extra output.
+
+**`--mg` matching:** the filter matches an eligibility MG (ID or display name) or the
+physical parent MG (ID only), exact-first with substring fallback. The exact name of an
+eligible MG expands only that MG, so roles from other MG eligibilities are not in the
+result. Any other filter expands every eligible MG.
 
 **`--mg` is search-only.** `Parse` rejects it on every other subcommand rather
 than accepting and ignoring it. `search` also gets a 10 minute context budget

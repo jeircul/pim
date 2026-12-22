@@ -138,6 +138,7 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID 
 		return err
 	}
 
+	progressf(os.Stderr, "loading eligible roles")
 	roles, err := client.GetEligibleRoles(ctx)
 	if err != nil {
 		return fmt.Errorf("get eligible roles: %w", err)
@@ -150,8 +151,9 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID 
 
 	var lastErr error
 	granted := false
-	for _, target := range targets {
+	for i, target := range targets {
 		scope := target.Scope
+		progressf(os.Stderr, "activating %s @ %s (%d/%d)", target.Role.RoleName, scope, i+1, len(targets))
 		outcome, err := client.ActivateRole(ctx, target.Role, principalID, cfg.Justification, minutes, scope)
 		var widen *azure.WidenRequiredError
 		if errors.As(err, &widen) {
@@ -234,6 +236,7 @@ func isCoverageError(err error) bool {
 
 func subscriptionLookup(client ClientAPI) resolve.MGLookup {
 	return func(ctx context.Context, mgID string) (map[string]struct{}, []string, error) {
+		progressf(os.Stderr, "expanding management group %s", mgID)
 		list, _, warnings, err := client.ListAllSubscriptionsUnderMG(ctx, mgID)
 		for _, w := range warnings {
 			fmt.Fprintf(os.Stderr, "warning: %s\n", w)

@@ -19,12 +19,23 @@ cross the MG/subscription boundary**. A subscription is semantically a child of
 an MG but never a string-path child. Never attempt to infer MG→subscription
 parentage from scope strings alone.
 
-### `$getAllChildren=true` is headless-only
+### MG expansion is headless-only
 
-`ListAllSubscriptionsUnderMG` calls `eligibleChildResources?$getAllChildren=true`
-on each MG node. Per-node timeout is `mgNodeTimeoutDefault = 15s`
-(`internal/azure/discovery.go`). On enterprise tenants with deep hierarchies,
-this fans out to dozens of nodes and consistently exceeds 15s per stalled node.
+`eligibleChildResources` on an MG returns only its direct children. Live test on
+2026-12-22, at an MG whose subscriptions are all below child MGs:
+
+| Request | Result |
+|---|---|
+| plain | the child MGs, no subscriptions, no `nextLink`, about 1.3 s |
+| `$getAllChildren=true` | the same body as the plain request |
+| `$filter=resourceType eq 'subscription'` | 0 items |
+
+So no single request lists the subtree, and `ListAllSubscriptionsUnderMG` sends
+one request per MG node. pim still sends `$getAllChildren=true`; Microsoft does
+not document it, and the test did not cover a subscription scope. Per-node
+timeout is `mgNodeTimeoutDefault = 45s` (`internal/azure/discovery.go`). On
+enterprise tenants with deep hierarchies, this fans out to dozens of nodes, and
+a node can stall.
 
 **Never call `ListAllSubscriptionsUnderMG` synchronously in an interactive path**
 (TUI render, dashboard shortcut, favorite activation). It will stall enterprise
@@ -52,7 +63,7 @@ buildSearchHits()          ← MG expansion happens here
     │  returns ([]SearchHit, subRoleMap, error)
     │
     ├── filterSearchHits()  ← query string filter
-    ├── filterHitsByMG()    ← --mg filter
+    ├── filterHitsByMG()    ← --mg filter (eligibility MG or physical parent)
     │
     ├── jsonOut()           ← --output json
     ├── tomlFromHits()      ← --output toml  (uses subRoleMap)
@@ -68,6 +79,7 @@ type SearchHit struct {
     ManagementGroup  string   // direct physical parent MG ID (may differ from eligibility MG)
     EligibilityScope string   // first-writer MG ARM path (lossy — one per hit)
     EligibleRoles    []string // role names only — use subRoleMap for full Role objects
+    eligibilityMGs   []string // ID and display name of every MG eligibility; for --mg only
 }
 ```
 
@@ -90,6 +102,17 @@ multiple eligibilities (e.g. both a sub-direct role and an MG-inherited role).
 **This is the canonical way to recover the granting `azure.Role` for any
 (subscription, roleName) pair. Never reconstruct it from `SearchHit` fields
 downstream — see anti-patterns.md.**
+
+## --mg filter contract
+
+`filterHitsByMG` compares the filter with every eligibility MG of a hit (ID and display name) and
+with its physical parent (ID). An exact match on any hit wins over substring matches.
+
+`mgIDsToExpand` runs before the expansion:
+
+- The filter is exactly the ID or display name of an eligible MG: only that MG is expanded. Roles
+  from other MG eligibilities are then not in the result.
+- Any other filter: every eligible MG is expanded, because only the walk finds a child MG.
 
 ## tomlFromHits contract
 
@@ -129,9 +152,14 @@ should not happen in normal operation): skip the block rather than guessing.
 
 `ListAllSubscriptionsUnderMG` does a bounded parallel BFS:
 
-- 8 concurrent workers (`const workers = 8`)
-- 15s per-node timeout (`mgNodeTimeoutDefault`, overridable via `PIM_MG_NODE_TIMEOUT`)
-- Adaptive clamp: `min(mgNodeTimeoutDefault, remaining parent deadline)`
+- 8 concurrent requests per `Client` (`mgConcurrencyLimit`), shared by all walks
+- 45s per-node timeout (`mgNodeTimeoutDefault`, overridable via `PIM_MG_NODE_TIMEOUT`),
+  and never past the parent deadline
+- Each node result stays in memory on the `Client` (`managementGroupNode`). Walks that
+  meet the same MG send one request for it, also when they run at the same time. A
+  failure is not kept, so a later walk tries again
+- `subs` holds each subscription once
+- The TUI tree calls `ListManagementGroupChildren`, which does not use this memory
 - Results: `(subs []Subscription, parents map[subID]mgID, warnings []string, err error)`
 - `parents` maps each subscription to its **direct physical parent MG ID** — this
   may differ from the eligibility MG when eligibility is granted at an ancestor

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -111,6 +112,95 @@ func TestDoRequestResendsBodyOnRetry(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestDoRequestRetriesOnlyGetOnServerAndTransportErrors(t *testing.T) {
+	const dropped = 0
+	tests := []struct {
+		name      string
+		method    string
+		answers   []int
+		wantTries int
+		wantWait  time.Duration
+		wantErr   string
+	}{
+		{"GET 503 then 200", http.MethodGet, []int{503, 200}, 2, time.Second, ""},
+		{"GET 500, 502 then 200", http.MethodGet, []int{500, 502, 200}, 3, 3 * time.Second, ""},
+		{"GET 504 three times", http.MethodGet, []int{504, 504, 504}, 3, 3 * time.Second, "HTTP 504"},
+		{"GET dropped then 200", http.MethodGet, []int{dropped, 200}, 2, time.Second, ""},
+		{"GET dropped three times", http.MethodGet, []int{dropped, dropped, dropped}, 3, 3 * time.Second, "connection reset"},
+		{"GET 429 does not use up the tries", http.MethodGet, []int{429, 503, 503, 200}, 4, 4 * time.Second, ""},
+		{"GET 501", http.MethodGet, []int{501}, 1, 0, "HTTP 501"},
+		{"GET 403", http.MethodGet, []int{403}, 1, 0, "HTTP 403"},
+		{"PUT 503", http.MethodPut, []int{503}, 1, 0, "HTTP 503"},
+		{"PUT dropped", http.MethodPut, []int{dropped}, 1, 0, "connection reset"},
+		{"PUT 429 then 200", http.MethodPut, []int{429, 200}, 2, time.Second, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tries := 0
+				c := newClient(staticCredential{}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+					if tries == len(tc.answers) {
+						t.Fatalf("more than %d tries", tries)
+					}
+					status := tc.answers[tries]
+					tries++
+					if status == dropped {
+						return nil, errors.New("connection reset")
+					}
+					return jsonResponse(status, `{}`), nil
+				}))
+				start := time.Now()
+				resp, err := c.doRequest(t.Context(), tc.method, armEndpoint+"/", "token", nil)
+				if err == nil {
+					resp.Body.Close()
+				}
+				if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("err = %v, want %q", err, tc.wantErr)
+				}
+				if tries != tc.wantTries {
+					t.Errorf("tries = %d, want %d", tries, tc.wantTries)
+				}
+				if waited := time.Since(start); waited != tc.wantWait {
+					t.Errorf("waited %v, want %v", waited, tc.wantWait)
+				}
+			})
+		})
+	}
+}
+
+func TestDoRequestFailsAtOnceWhenRetryAfterPassesTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		c := newClient(staticCredential{}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			tries++
+			resp := jsonResponse(http.StatusServiceUnavailable, `{}`)
+			resp.Header.Set("Retry-After", "60")
+			return resp, nil
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := c.doRequest(ctx, http.MethodGet, armEndpoint+"/", "token", nil)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+			t.Errorf("err = %v, want HTTP 503", err)
+		}
+		if tries != 1 {
+			t.Errorf("tries = %d, want 1", tries)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("waited %v, want 0", waited)
+		}
+	})
+}
+
 func TestDoRequestNilBodySendsNothing(t *testing.T) {
 	var mu sync.Mutex
 	var lengths []int64
@@ -186,6 +276,44 @@ func TestPaginationRefusesForeignNextLink(t *testing.T) {
 				t.Fatalf("server saw %d requests; want 1", n)
 			}
 		})
+	}
+}
+
+func TestGetEligibleRolesListsInstancesAndKeepsTheScheduleID(t *testing.T) {
+	const (
+		sub      = "/subscriptions/00000000-0000-0000-0000-000000000000"
+		provider = sub + "/providers/Microsoft.Authorization/"
+		schedule = provider + "roleEligibilitySchedules/00000000-0000-0000-0000-000000000001"
+	)
+	var paths []string
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		_, _ = io.WriteString(w, `{"value":[{
+			"id":"`+provider+`roleEligibilityScheduleInstances/00000000-0000-0000-0000-000000000002",
+			"properties":{
+				"scope":"`+sub+`",
+				"roleDefinitionId":"my-role-definition",
+				"roleEligibilityScheduleId":"`+schedule+`",
+				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Reader"}}}},{
+			"id":"`+provider+`roleEligibilityScheduleInstances/00000000-0000-0000-0000-000000000003",
+			"properties":{
+				"scope":"`+sub+`",
+				"roleDefinitionId":"my-role-definition",
+				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Owner"}}}}]}`)
+	}))
+	roles, err := c.GetEligibleRoles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/providers/Microsoft.Authorization/roleEligibilityScheduleInstances"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %q, want %q", paths, want)
+	}
+	want := []Role{{
+		Scope: sub, ScopeDisplay: "my-subscription", RoleName: "Reader",
+		RoleDefinitionID: "my-role-definition", EligibilityScheduleID: schedule,
+	}}
+	if !slices.Equal(roles, want) {
+		t.Errorf("roles = %+v, want %+v", roles, want)
 	}
 }
 

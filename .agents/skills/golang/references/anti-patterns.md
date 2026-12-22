@@ -334,7 +334,7 @@ See `patterns.md` (`## Capture relationships at expansion time`) and `mg-search.
 ### ✗ Calling ListAllSubscriptionsUnderMG in an interactive path
 
 ```go
-// WRONG — stalls on enterprise tenants (15s/node × N timed-out nodes):
+// WRONG — stalls on enterprise tenants (up to 45s per tree level):
 case tea.KeyPressMsg:
     subs, _, _, err := client.ListAllSubscriptionsUnderMG(ctx, mgID)
     ...

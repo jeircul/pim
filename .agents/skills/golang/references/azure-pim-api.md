@@ -7,18 +7,22 @@ role-schedule endpoints: **`2020-10-01`**.
 
 | Purpose | Method | Path |
 |---|---|---|
-| Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilitySchedules` |
+| Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilityScheduleInstances` |
 | Fetch active assignments | GET | `/providers/Microsoft.Authorization/roleAssignmentScheduleInstances` |
 | Activate / deactivate | PUT | `{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{uuid}` |
-| List eligible child resources | GET | `{mgScope}/providers/Microsoft.Authorization/eligibleChildResources?$getAllChildren=true` |
+| List eligible child resources | GET | `{scope}/providers/Microsoft.Authorization/eligibleChildResources?$getAllChildren=true` |
 | List RGs for subscription | GET | `/subscriptions/{subID}/resourceGroups` |
+
+`doRequest` (`internal/azure/client.go`) retries a 429 of any method, at most 4 times. It sends a GET
+at most 3 times on 500, 502, 503, 504 or a transport error. It never repeats a PUT after those errors,
+because Azure may have accepted the request. It waits for `Retry-After`, else 1 s, 2 s, 4 s, ... When the wait would pass the context deadline, it returns the last error at once.
 
 ---
 
 ## 1. Fetch eligible roles
 
 ```
-GET https://management.azure.com/providers/Microsoft.Authorization/roleEligibilitySchedules
+GET https://management.azure.com/providers/Microsoft.Authorization/roleEligibilityScheduleInstances
     ?api-version=2020-10-01
     &$filter=asTarget()
 ```
@@ -26,13 +30,18 @@ GET https://management.azure.com/providers/Microsoft.Authorization/roleEligibili
 No `{scope}` prefix — this is a **tenant-wide** call. `asTarget()` filters to the
 calling user's eligibilities only.
 
+Use the instances, not `roleEligibilitySchedules`: an instance is active now, and the schedule list
+also includes eligibilities that start in the future. A live check on 2026-12-22 found the same set
+of schedule IDs in both lists, so a stored `schedule_id` still matches.
+
 ### Key response fields
 
 ```json
 {
   "value": [{
-    "id": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleEligibilitySchedules/{guid}",
+    "id": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances/{guid}",
     "properties": {
+      "roleEligibilityScheduleId": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleEligibilitySchedules/{guid}",
       "scope": "/providers/Microsoft.Management/managementGroups/{mgID}",
       "roleDefinitionId": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleDefinitions/{guid}",
       "expandedProperties": {
@@ -44,7 +53,7 @@ calling user's eligibilities only.
 }
 ```
 
-- `id` → stored as `Role.EligibilityScheduleID` — **full ARM resource path**, never strip
+- `properties.roleEligibilityScheduleId` → stored as `Role.EligibilityScheduleID` — **full ARM resource path**, never strip. The `id` names the instance, not the schedule: never link it
 - `properties.scope` → stored as `Role.Scope`
 - `properties.roleDefinitionId` → stored as `Role.RoleDefinitionID` — full scope-prefixed path, pass verbatim
 
@@ -167,7 +176,7 @@ A user with eligibility at a **management group** can activate at a narrower chi
 - Keep `roleDefinitionId` = `role.RoleDefinitionID` verbatim from the eligibility response.
 
 **Critical rule:** `linkedRoleEligibilityScheduleId` must always be the **full ARM resource
-path** as returned by the `roleEligibilitySchedules` API. Stripping it to a bare GUID causes
+path** from `properties.roleEligibilityScheduleId`. Stripping it to a bare GUID causes
 HTTP 400 or HTTP 403 at the child scope.
 
 > **Canonical key:** `linkedRoleEligibilityScheduleId` (`Role.EligibilityScheduleID`) is
@@ -179,8 +188,8 @@ HTTP 400 or HTTP 403 at the child scope.
 
 `roleEligibilityScheduleInstances?$filter=asTarget()` at an RG or subscription scope returns
 **only eligibilities defined directly at that scope** — inherited MG-level eligibilities are
-not returned. Always use the tenant-wide `roleEligibilitySchedules?$filter=asTarget()` call
-and pass the resulting `id` through unchanged.
+not returned. Always use the tenant-wide `roleEligibilityScheduleInstances?$filter=asTarget()` call
+and pass the resulting `roleEligibilityScheduleId` through unchanged.
 
 > **Limitation**: Azure refuses activation at an RG when the user lacks
 > `resourceGroups/read` there. In one live test, an active `Reader` on the subscription was enough. The client
@@ -198,9 +207,10 @@ GET https://management.azure.com{mgScope}/providers/Microsoft.Authorization/elig
     &$getAllChildren=true
 ```
 
-**`$getAllChildren=true` is required.** Without it the API returns only direct children of
-the management group. For deeply nested MG hierarchies this may return zero results even
-when subscriptions exist at lower levels.
+The API returns only the direct children of a management group, so it may return no subscriptions
+even when some exist at lower levels. `$getAllChildren=true` is undocumented, and it did not change
+the response at a management group (live test, 2026-12-22). Its effect at a subscription is not
+tested. To list all subscriptions, walk the child management groups: see `mg-search.md`.
 
 Handles pagination via `nextLink`. Confirmed live payload shape is flat items with
 `id`, `name`, `type`, and sometimes `properties.displayName` (often empty). Match
@@ -221,8 +231,7 @@ is both selectable (the user can activate at the MG scope itself) and expandable
 drill into it to find its own children, which may be further MGs or subscriptions).
 
 `ListManagementGroupChildren` returns `([]ManagementGroup, []Subscription, error)`.
-`ListManagementGroupSubscriptions` is a thin wrapper that discards the MG slice — use it only
-for callers that genuinely need subscriptions only (e.g. headless mode).
+`ListAllSubscriptionsUnderMG` walks the tree and returns the subscriptions (headless only).
 
 An **empty response is valid** — it means the caller has no PIM-eligible child scopes under
 that MG, not that the API failed.
@@ -230,7 +239,7 @@ that MG, not that the API failed.
 **Do not fall back to the legacy `managementGroups/{id}/subscriptions` endpoint.** That
 endpoint requires `Microsoft.Management/managementGroups/subscriptions/read`, which
 PIM-eligible users typically do not have. The portal never uses it; `eligibleChildResources`
-with `$getAllChildren=true` is the correct and sufficient path.
+is the correct path.
 
 ```json
 {
@@ -301,9 +310,9 @@ grants the role on the whole subscription, so only the user may choose it:
 
 ## 9. Large-tenant timeout & interactive-path rule
 
-`ListAllSubscriptionsUnderMG` walks the MG tree via `eligibleChildResources?$getAllChildren=true`.
-Each node gets `mgNodeTimeoutDefault = 15 s` (`internal/azure/discovery.go`).
-On enterprise tenants with deep hierarchies, individual nodes consistently time out.
+`ListAllSubscriptionsUnderMG` walks the MG tree with one `eligibleChildResources` request per node.
+Each node gets `mgNodeTimeoutDefault = 45 s` (`internal/azure/discovery.go`).
+On enterprise tenants with deep hierarchies, individual nodes can time out.
 
 **Hard rule: MG expansion is a headless/background-only operation.**
 
@@ -311,10 +320,10 @@ On enterprise tenants with deep hierarchies, individual nodes consistently time 
 |---|---|
 | `pim search` (headless) | ✓ — user expects latency; warnings go to stderr |
 | TUI render / dashboard | ✗ — stalls UI thread |
-| Favorite 1–9 shortcut | ✗ — stalls for 15s × N timed-out nodes |
+| Favorite 1–9 shortcut | ✗ — stalls for up to 45s per tree level |
 | `--headless` activation | ✓ — only when several MG eligibilities grant the role; blocks shell |
 
 The safe interactive contract: favorites carry pre-resolved `scope` + `schedule_id`.
 No MG expansion is needed at activation time when these fields are set.
 
-Override the per-node timeout with `PIM_MG_NODE_TIMEOUT` (e.g. `PIM_MG_NODE_TIMEOUT=45s`).
+Override the per-node timeout with `PIM_MG_NODE_TIMEOUT` (e.g. `PIM_MG_NODE_TIMEOUT=15s`).
