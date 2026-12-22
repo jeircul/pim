@@ -35,6 +35,8 @@ type Client struct {
 	httpClient *http.Client
 	mgSemOnce  sync.Once
 	mgSem      chan struct{}
+	mgMu       sync.Mutex
+	mgNodes    map[string]*mgNode
 }
 
 // mgConcurrencyLimit caps the total number of concurrent ARM
@@ -102,6 +104,7 @@ func newClient(cred azcore.TokenCredential, rt http.RoundTripper) *Client {
 	return &Client{
 		cred:       newCachingCredential(cred),
 		httpClient: newHTTPClient(rt),
+		mgNodes:    map[string]*mgNode{},
 	}
 }
 

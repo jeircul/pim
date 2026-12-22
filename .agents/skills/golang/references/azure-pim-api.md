@@ -10,7 +10,7 @@ role-schedule endpoints: **`2020-10-01`**.
 | Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilityScheduleInstances` |
 | Fetch active assignments | GET | `/providers/Microsoft.Authorization/roleAssignmentScheduleInstances` |
 | Activate / deactivate | PUT | `{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{uuid}` |
-| List eligible child resources | GET | `{mgScope}/providers/Microsoft.Authorization/eligibleChildResources?$getAllChildren=true` |
+| List eligible child resources | GET | `{scope}/providers/Microsoft.Authorization/eligibleChildResources` |
 | List RGs for subscription | GET | `/subscriptions/{subID}/resourceGroups` |
 
 `doRequest` (`internal/azure/client.go`) retries a 429 of any method, at most 4 times. It sends a GET
@@ -207,9 +207,10 @@ GET https://management.azure.com{mgScope}/providers/Microsoft.Authorization/elig
     &$getAllChildren=true
 ```
 
-**`$getAllChildren=true` is required.** Without it the API returns only direct children of
-the management group. For deeply nested MG hierarchies this may return zero results even
-when subscriptions exist at lower levels.
+The API returns only the direct children of a management group, so it may return no subscriptions
+even when some exist at lower levels. `$getAllChildren=true` is undocumented, and it did not change
+the response at a management group (live test, 2026-12-22). Its effect at a subscription is not
+tested. To list all subscriptions, walk the child management groups: see `mg-search.md`.
 
 Handles pagination via `nextLink`. Confirmed live payload shape is flat items with
 `id`, `name`, `type`, and sometimes `properties.displayName` (often empty). Match
@@ -230,8 +231,7 @@ is both selectable (the user can activate at the MG scope itself) and expandable
 drill into it to find its own children, which may be further MGs or subscriptions).
 
 `ListManagementGroupChildren` returns `([]ManagementGroup, []Subscription, error)`.
-`ListManagementGroupSubscriptions` is a thin wrapper that discards the MG slice — use it only
-for callers that genuinely need subscriptions only (e.g. headless mode).
+`ListAllSubscriptionsUnderMG` walks the tree and returns the subscriptions (headless only).
 
 An **empty response is valid** — it means the caller has no PIM-eligible child scopes under
 that MG, not that the API failed.
@@ -239,7 +239,7 @@ that MG, not that the API failed.
 **Do not fall back to the legacy `managementGroups/{id}/subscriptions` endpoint.** That
 endpoint requires `Microsoft.Management/managementGroups/subscriptions/read`, which
 PIM-eligible users typically do not have. The portal never uses it; `eligibleChildResources`
-with `$getAllChildren=true` is the correct and sufficient path.
+is the correct path.
 
 ```json
 {
@@ -310,9 +310,9 @@ grants the role on the whole subscription, so only the user may choose it:
 
 ## 9. Large-tenant timeout & interactive-path rule
 
-`ListAllSubscriptionsUnderMG` walks the MG tree via `eligibleChildResources?$getAllChildren=true`.
-Each node gets `mgNodeTimeoutDefault = 15 s` (`internal/azure/discovery.go`).
-On enterprise tenants with deep hierarchies, individual nodes consistently time out.
+`ListAllSubscriptionsUnderMG` walks the MG tree with one `eligibleChildResources` request per node.
+Each node gets `mgNodeTimeoutDefault = 45 s` (`internal/azure/discovery.go`).
+On enterprise tenants with deep hierarchies, individual nodes can time out.
 
 **Hard rule: MG expansion is a headless/background-only operation.**
 
@@ -320,10 +320,10 @@ On enterprise tenants with deep hierarchies, individual nodes consistently time 
 |---|---|
 | `pim search` (headless) | ✓ — user expects latency; warnings go to stderr |
 | TUI render / dashboard | ✗ — stalls UI thread |
-| Favorite 1–9 shortcut | ✗ — stalls for 15s × N timed-out nodes |
+| Favorite 1–9 shortcut | ✗ — stalls for up to 45s per tree level |
 | `--headless` activation | ✓ — only when several MG eligibilities grant the role; blocks shell |
 
 The safe interactive contract: favorites carry pre-resolved `scope` + `schedule_id`.
 No MG expansion is needed at activation time when these fields are set.
 
-Override the per-node timeout with `PIM_MG_NODE_TIMEOUT` (e.g. `PIM_MG_NODE_TIMEOUT=45s`).
+Override the per-node timeout with `PIM_MG_NODE_TIMEOUT` (e.g. `PIM_MG_NODE_TIMEOUT=15s`).

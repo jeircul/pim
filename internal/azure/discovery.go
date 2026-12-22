@@ -21,11 +21,7 @@ func (c *Client) ListManagementGroupChildren(ctx context.Context, mgID string) (
 	}
 
 	scope := fmt.Sprintf("/providers/Microsoft.Management/managementGroups/%s", url.PathEscape(mgID))
-	tok, err := c.armToken(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	resources, err := c.fetchEligibleChildResourcesWithToken(ctx, scope, tok)
+	resources, err := c.fetchEligibleChildResources(ctx, scope)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -68,27 +64,88 @@ func mgNodeTimeout() time.Duration {
 	return mgNodeTimeoutDefault
 }
 
+// mgNode holds the direct children of one management group. The other fields
+// are set before done is closed.
+type mgNode struct {
+	done chan struct{}
+	mgs  []ManagementGroup
+	subs []Subscription
+	err  error
+	// aborted is true when the caller that sent the request gave up, so err says
+	// nothing about the management group.
+	aborted bool
+}
+
+// managementGroupNode returns the children of a management group and sends at
+// most one request for each group while the Client lives. Callers that ask for
+// the same group at the same time share that request. A failure is not kept, so
+// a later call tries again.
+func (c *Client) managementGroupNode(ctx context.Context, mgID string) *mgNode {
+	key := strings.ToLower(mgID)
+	for {
+		c.mgMu.Lock()
+		node, found := c.mgNodes[key]
+		if !found {
+			node = &mgNode{done: make(chan struct{})}
+			c.mgNodes[key] = node
+		}
+		c.mgMu.Unlock()
+
+		if !found {
+			c.loadManagementGroupNode(ctx, mgID, node)
+			return node
+		}
+		select {
+		case <-node.done:
+		case <-ctx.Done():
+			return &mgNode{err: ctx.Err()}
+		}
+		if !node.aborted {
+			return node
+		}
+	}
+}
+
+func (c *Client) loadManagementGroupNode(ctx context.Context, mgID string, node *mgNode) {
+	defer close(node.done)
+	node.mgs, node.subs, node.err = c.listChildrenBounded(ctx, mgID)
+	if node.err == nil {
+		return
+	}
+	node.aborted = ctx.Err() != nil
+	c.mgMu.Lock()
+	defer c.mgMu.Unlock()
+	delete(c.mgNodes, strings.ToLower(mgID))
+}
+
+func (c *Client) listChildrenBounded(ctx context.Context, mgID string) ([]ManagementGroup, []Subscription, error) {
+	sem := c.managementGroupSemaphore()
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	defer func() { <-sem }()
+
+	nodeCtx, cancel := context.WithTimeout(ctx, mgNodeTimeout())
+	defer cancel()
+	return c.ListManagementGroupChildren(nodeCtx, mgID)
+}
+
 // ListAllSubscriptionsUnderMG returns all subscriptions reachable under a
-// management group by recursively expanding child management groups.
-// The ARM token is acquired once and reused for all requests.
+// management group by recursively expanding child management groups. Each
+// subscription is in the result once.
 // Sibling nodes are expanded concurrently, drawing from the Client's shared
 // management-group semaphore (mgConcurrencyLimit) so a stalled node does not
 // delay its siblings, and so concurrent calls to ListAllSubscriptionsUnderMG
 // from multiple goroutines (e.g. pim search expanding several MGs at once)
-// never push total in-flight ARM requests past the shared ceiling.
+// never push total in-flight ARM requests past the shared ceiling. Calls share
+// node results, so nested management groups are queried once.
 // Inaccessible intermediate nodes are skipped; their paths are returned as
 // warnings so callers can surface them without aborting.
 // parents maps lowercased subscription ID to the MG that directly contained it
 // during the BFS walk.
 func (c *Client) ListAllSubscriptionsUnderMG(ctx context.Context, mgID string) (subs []Subscription, parents map[string]string, warnings []string, err error) {
-	token, err := c.armToken(ctx)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("acquire ARM token: %w", err)
-	}
-
-	sem := c.managementGroupSemaphore()
-	nodeTO := mgNodeTimeout()
-
 	parents = map[string]string{}
 
 	var (
@@ -105,44 +162,33 @@ func (c *Client) ListAllSubscriptionsUnderMG(ctx context.Context, mgID string) (
 		}
 		visited[key] = struct{}{}
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			deadline := time.Now().Add(nodeTO)
-			if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-				deadline = d
-			}
-			nodeCtx, cancel := context.WithDeadline(ctx, deadline)
-			mgs, ss, e := c.listManagementGroupChildrenWithToken(nodeCtx, id, token)
-			cancel()
+		wg.Go(func() {
+			node := c.managementGroupNode(ctx, id)
 
 			mu.Lock()
 			defer mu.Unlock()
-			if e != nil {
+			if node.err != nil {
 				if depth == 0 {
-					if err == nil {
-						err = fmt.Errorf("list children of management group %s: %w", id, e)
-					}
+					err = fmt.Errorf("list children of management group %s: %w", id, node.err)
 					return
 				}
-				warnings = append(warnings, fmt.Sprintf("skip MG %s: %v", id, e))
+				warnings = append(warnings, fmt.Sprintf("skip MG %s: %v", id, node.err))
 				return
 			}
-			subs = append(subs, ss...)
-			for _, s := range ss {
+			for _, s := range node.subs {
 				k := strings.ToLower(s.ID)
 				existing, exists := parents[k]
+				if !exists {
+					subs = append(subs, s)
+				}
 				if !exists || id < existing {
 					parents[k] = id
 				}
 			}
-			for _, child := range mgs {
+			for _, child := range node.mgs {
 				enqueue(child.ID, depth+1)
 			}
-		}()
+		})
 	}
 
 	mu.Lock()
@@ -153,22 +199,12 @@ func (c *Client) ListAllSubscriptionsUnderMG(ctx context.Context, mgID string) (
 	return subs, parents, warnings, err
 }
 
-func (c *Client) listManagementGroupChildrenWithToken(ctx context.Context, mgID, token string) ([]ManagementGroup, []Subscription, error) {
-	mgID = strings.TrimSpace(mgID)
-	if mgID == "" {
-		return nil, nil, fmt.Errorf("management group id cannot be empty")
-	}
-	scope := fmt.Sprintf("/providers/Microsoft.Management/managementGroups/%s", url.PathEscape(mgID))
-	resources, err := c.fetchEligibleChildResourcesWithToken(ctx, scope, token)
-	if err != nil {
-		return nil, nil, err
-	}
-	mgs, subs := classifyChildResources(resources)
-	return mgs, subs, nil
-}
-
-func (c *Client) fetchEligibleChildResourcesWithToken(ctx context.Context, scope, token string) ([]childResource, error) {
+func (c *Client) fetchEligibleChildResources(ctx context.Context, scope string) ([]childResource, error) {
 	if err := validateScope(scope); err != nil {
+		return nil, err
+	}
+	token, err := c.armToken(ctx)
+	if err != nil {
 		return nil, err
 	}
 	reqURL := fmt.Sprintf("%s%s/providers/Microsoft.Authorization/eligibleChildResources?api-version=%s&$getAllChildren=true",
@@ -203,11 +239,7 @@ func (c *Client) ListEligibleResourceGroups(ctx context.Context, subscriptionID 
 		return nil, fmt.Errorf("subscription id cannot be empty")
 	}
 	scope := "/subscriptions/" + subscriptionID
-	tok, err := c.armToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	resources, err := c.fetchEligibleChildResourcesWithToken(ctx, scope, tok)
+	resources, err := c.fetchEligibleChildResources(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
