@@ -9,8 +9,7 @@ role-schedule endpoints: **`2020-10-01`**.
 |---|---|---|
 | Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilitySchedules` |
 | Fetch active assignments | GET | `/providers/Microsoft.Authorization/roleAssignmentScheduleInstances` |
-| Check active at scope | GET | `{scope}/providers/Microsoft.Authorization/roleAssignmentSchedules` |
-| Activate / extend / deactivate | PUT | `{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{uuid}` |
+| Activate / deactivate | PUT | `{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{uuid}` |
 | List eligible child resources | GET | `{mgScope}/providers/Microsoft.Authorization/eligibleChildResources?$getAllChildren=true` |
 | List RGs for subscription | GET | `/subscriptions/{subID}/resourceGroups` |
 
@@ -68,19 +67,20 @@ get only the calling user's assignments.
 
 ---
 
-## 3. Check if a role is active at a scope
+## 3. No active check before activation
 
-```
-GET https://management.azure.com{scope}/providers/Microsoft.Authorization/roleAssignmentSchedules
-    ?api-version=2020-10-01
-    &$filter=principalId eq '{principalID}' and roleDefinitionId eq '{roleDefinitionID}'
-```
+`ActivateRole` does not ask whether the role is active. It sends `SelfActivate`, and Azure answers
+`RoleAssignmentExists` when the role is already active at the scope.
 
-Returns non-empty `value` array if active. HTTP 400/500 → treat as not active (swallow).
+Do not bring back a GET on `{scope}/…/roleAssignmentSchedules`:
+
+- Its `principalId eq` filter also returns schedules above and below the scope.
+- It fails with 400, 403 or 500 when the caller has no read access at the scope yet.
+- `SelfExtend` is an extension request for an assignment, not a new activation.
 
 ---
 
-## 4. Activate / extend / deactivate a role
+## 4. Activate / deactivate a role
 
 ```
 PUT https://management.azure.com{scopePath}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{new-uuid}
@@ -114,9 +114,9 @@ PUT https://management.azure.com{scopePath}/providers/Microsoft.Authorization/ro
 |---|---|---|
 | `principalId` | AAD object ID from `/me` | |
 | `roleDefinitionId` | `role.RoleDefinitionID` verbatim | Scope-prefixed ARM path from eligibility response |
-| `requestType` | `"SelfActivate"` / `"SelfExtend"` / `"SelfDeactivate"` | Extend if already active at scope |
+| `requestType` | `"SelfActivate"` / `"SelfDeactivate"` | |
 | `linkedRoleEligibilityScheduleId` | `role.EligibilityScheduleID` verbatim | **Must be the full ARM path** — bare GUID does not work |
-| `scheduleInfo` | Required for activate/extend | Omit for deactivate |
+| `scheduleInfo` | Required for activate | Omit for deactivate |
 | `expiration.type` | `"AfterDuration"` | |
 | `expiration.duration` | ISO 8601 duration e.g. `"PT1H30M"` | |
 
@@ -252,7 +252,6 @@ RG-scope activation fails without a pre-existing assignment.
 | Management group | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 403 `AuthorizationFailed`** for action `Microsoft.Resources/subscriptions/resourceGroups/read` |
 | Subscription | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 400 `InsufficientPermissions`**: "The requestor ... does not have permissions for this request" (live test, 2026-12-22) |
 | Subscription | the same PUT, RG does not exist | **HTTP 404 `ResourceGroupNotFound`** (control for the live test) |
-| Any | GET `{rgScope}/…/roleAssignmentSchedules` | **HTTP 400/500**: no read access; `isRoleActiveAt` treats both as "not active" |
 | Any | PUT any scope | **HTTP 400 `PendingRoleAssignmentRequest`**: a request is already pending; treat as success |
 
 ### Behaviour of `ActivateRole`

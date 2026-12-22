@@ -25,7 +25,7 @@ const errCodeAssignmentExists = "RoleAssignmentExists"
 // requestor has no access at the target scope.
 const errCodeInsufficientPermissions = "InsufficientPermissions"
 
-// ActivateRole submits an activation or extension request at targetScope only.
+// ActivateRole submits one activation request at targetScope only.
 // It returns a *WidenRequiredError when Azure refuses a resource group or a
 // resource in one.
 func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justification string, minutes int, targetScope string) (*ScheduleResponse, error) {
@@ -43,20 +43,11 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 		return nil, err
 	}
 
-	active, err := c.isRoleActiveAt(ctx, scopePath, role.RoleDefinitionID, principalID)
-	if err != nil {
-		return nil, err
-	}
-	requestType := "SelfActivate"
-	if active {
-		requestType = "SelfExtend"
-	}
-
 	req := ScheduleRequest{
 		Properties: ScheduleProperties{
 			PrincipalID:                     principalID,
 			RoleDefinitionID:                role.RoleDefinitionID,
-			RequestType:                     requestType,
+			RequestType:                     "SelfActivate",
 			Justification:                   justification,
 			LinkedRoleEligibilityScheduleID: role.EligibilityScheduleID,
 			ScheduleInfo: &ScheduleInfo{

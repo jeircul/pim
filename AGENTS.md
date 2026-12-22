@@ -93,7 +93,7 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - `linkedRoleEligibilityScheduleId` must be the full ARM resource path, not a bare GUID.
 - Inherited MG-level eligibilities are invisible when re-queried at child scopes.
 - Azure refuses RG- and resource-scope activation with 403 `AuthorizationFailed` or 400 `InsufficientPermissions` (chicken-and-egg). For a subscription or MG eligibility, `ActivateRole` then returns `*azure.WidenRequiredError`; any other code or eligibility gets a plain error. It sends nothing else: the client **never changes the scope it was given**. Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription, and callers then report and record `Wider`. `--yes` never answers the prompt.
-- `roleAssignmentSchedules` GET at RG scope returns 400 or 500 when the caller lacks read access. Both are treated as "not active".
+- `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet, and `SelfExtend` is an extension request, not a new activation.
 - `GetEligibleRoles` and `GetActiveAssignments` paginate via `nextLink`.
 - `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. The TUI role list shows this order. Never remove the sort.
 - `PendingRoleAssignmentRequest` (HTTP 400) is treated as success at all scopes — the role is already activating.

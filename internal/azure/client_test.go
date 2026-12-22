@@ -2,11 +2,13 @@ package azure
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -223,10 +225,6 @@ func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
 			var mu sync.Mutex
 			var puts []string
 			c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPut {
-					_, _ = io.WriteString(w, `{"value":[]}`)
-					return
-				}
 				mu.Lock()
 				puts = append(puts, strings.Split(r.URL.Path, "/providers/Microsoft.Authorization/")[0])
 				mu.Unlock()
@@ -254,5 +252,25 @@ func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
 				t.Errorf("PUT scopes = %q; want only %q", puts, tc.scope)
 			}
 		})
+	}
+}
+
+func TestActivateRoleSendsOnlyOneSelfActivate(t *testing.T) {
+	const sub = "/subscriptions/00000000-0000-0000-0000-000000000000"
+	var mu sync.Mutex
+	var requests []string
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ScheduleRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		requests = append(requests, r.Method+" "+req.Properties.RequestType)
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"value":[{}],"properties":{"status":"Provisioned"}}`)
+	}))
+	if _, err := c.ActivateRole(t.Context(), Role{Scope: sub}, "p", "j", 60, sub); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"PUT SelfActivate"}; !slices.Equal(requests, want) {
+		t.Errorf("requests = %q, want %q", requests, want)
 	}
 }
