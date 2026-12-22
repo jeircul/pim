@@ -39,7 +39,7 @@ The wizard ends with `WizardDoneMsg`, `WizardFailedMsg` or `WizardCancelMsg`.
 
 A step reports a consumed key in one of two ways:
 
-- **Compare the state before and after.** `scopeTreeConsumed` returns true when the tree was in filter mode before the key, also for `enter` and `esc`. The state after the key is not enough: `esc` has then already closed the filter.
+- **Read the filter state before the key.** `filterConsumes` serves the role list and the scope tree. It returns true for every key while the filter is open, and for `esc` while a filter is applied. The state after the key is not enough: `esc` has then already cleared the filter. Only an `esc` with no filter reaches `handleBack`.
 - **Return a no-op command.** `Options` returns `func() tea.Msg { return nil }` while the justification field has focus.
 
 A step with a text field also implements `Editing() bool`. `Wizard.Editing` passes it on, so the root model does not open the help on `?`.

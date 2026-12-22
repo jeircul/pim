@@ -2,6 +2,7 @@ package activate
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -475,5 +476,56 @@ func TestTwoRefusedResourceGroupsWidenedToOneSubscription(t *testing.T) {
 	}
 	if recents := run.deps.Store.RecentActivations(); len(recents) != 1 {
 		t.Errorf("recents = %+v, want one", recents)
+	}
+}
+
+func TestEscClearsTheFilterBeforeItLeavesTheStep(t *testing.T) {
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+	filterState := map[wizardStep]func(Wizard) (bool, string, int){
+		stepRoleList: func(w Wizard) (bool, string, int) {
+			return w.roleList.filtering, w.roleList.filter, len(w.roleList.visible)
+		},
+		stepScopeTree: func(w Wizard) (bool, string, int) {
+			return w.scopeTree.filtering, w.scopeTree.filter, len(w.scopeTree.flat)
+		},
+	}
+	for _, step := range []wizardStep{stepRoleList, stepScopeTree} {
+		for _, applied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("step %d, applied %v", step, applied), func(t *testing.T) {
+				run := startWizard(t, Deps{}, eligible("Reader", mgA, "My Mgmt Group"))
+				if step == stepScopeTree {
+					run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+				}
+				for _, r := range "/zq" {
+					run.send(tea.KeyPressMsg{Code: r, Text: string(r)})
+				}
+				if applied {
+					run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+				}
+				if filtering, filter, rows := filterState[step](run.Wizard); filtering == applied || filter != "zq" || rows != 0 {
+					t.Fatalf("filtering = %v, filter = %q, rows = %d; want %v, zq and no rows", filtering, filter, rows, !applied)
+				}
+
+				w, cmd := run.Update(esc)
+				if filtering, filter, rows := filterState[step](w); w.step != step || cmd != nil || filtering || filter != "" || rows != 1 {
+					t.Fatalf("after the first esc: step = %d, command = %v, filtering = %v, filter = %q, rows = %d; want step %d with no filter", w.step, cmd != nil, filtering, filter, rows, step)
+				}
+
+				w, cmd = w.Update(esc)
+				if step == stepScopeTree {
+					if w.step != stepRoleList {
+						t.Errorf("after the second esc: step = %d, want the role list", w.step)
+					}
+					return
+				}
+				if cmd == nil {
+					t.Fatal("the second esc sends nothing, want WizardCancelMsg")
+				}
+				msg := cmd()
+				if _, ok := msg.(WizardCancelMsg); !ok {
+					t.Errorf("the second esc sends %T, want WizardCancelMsg", msg)
+				}
+			})
+		}
 	}
 }

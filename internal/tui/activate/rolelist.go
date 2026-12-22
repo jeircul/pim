@@ -166,7 +166,6 @@ func (m RoleList) Update(msg tea.Msg) (RoleList, tea.Cmd) {
 		case msg.String() == "esc":
 			if m.filter != "" {
 				m.filter = ""
-				m.filtering = false
 				m.applyFilter()
 				m.cursor = 0
 			}
@@ -188,8 +187,13 @@ func (m RoleList) Update(msg tea.Msg) (RoleList, tea.Cmd) {
 
 func (m RoleList) updateFilter(msg tea.KeyPressMsg) (RoleList, tea.Cmd) {
 	switch msg.String() {
-	case "enter", "esc":
+	case "enter":
 		m.filtering = false
+	case "esc":
+		m.filter = ""
+		m.filtering = false
+		m.applyFilter()
+		m.cursor = 0
 	case "backspace":
 		if len(m.filter) > 0 {
 			m.filter = m.filter[:len(m.filter)-1]
