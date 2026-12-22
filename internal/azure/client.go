@@ -163,15 +163,22 @@ func principalIDFromToken(token string) (string, error) {
 	return claims.OID, nil
 }
 
-// doRequest executes an HTTP request and returns the response.
+const (
+	maxThrottleRetries = 4
+	maxGetTries        = 3
+)
+
+// doRequest executes an HTTP request and returns the response. It retries a
+// throttled request of any method. It retries a server or transport error only
+// for a GET, because a PUT that got no answer may have reached Azure.
 // body is wrapped in a fresh reader on every attempt: a single io.Reader would
-// be drained by the first send, so 429 retries would resend an empty payload.
+// be drained by the first send, so retries would resend an empty payload.
 func (c *Client) doRequest(ctx context.Context, method, reqURL, token string, body []byte) (*http.Response, error) {
 	if err := checkRequestURL(reqURL); err != nil {
 		return nil, err
 	}
-	const maxRetries = 4
-	for attempt := 0; attempt <= maxRetries; attempt++ {
+	throttled, failed := 0, 0
+	for {
 		var payload io.Reader
 		if body != nil {
 			payload = bytes.NewReader(body)
@@ -185,28 +192,51 @@ func (c *Client) doRequest(ctx context.Context, method, reqURL, token string, bo
 		req.Header.Set("User-Agent", "pim/2")
 
 		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("execute request: %w", err)
-		}
-		if resp.StatusCode == http.StatusTooManyRequests {
-			if attempt == maxRetries {
-				return nil, errorFromResponse(resp)
+		var wait time.Duration
+		switch {
+		case err != nil:
+			err = fmt.Errorf("execute request: %w", err)
+			failed++
+			refusedRedirect := resp != nil
+			if method != http.MethodGet || failed == maxGetTries || refusedRedirect || ctx.Err() != nil {
+				return nil, err
 			}
-			resp.Body.Close()
-			wait := retryAfter(resp, attempt)
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(wait):
+			wait = backoff(failed - 1)
+		case resp.StatusCode == http.StatusTooManyRequests:
+			err = errorFromResponse(resp)
+			if throttled == maxThrottleRetries {
+				return nil, err
 			}
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			wait = retryAfter(resp, throttled)
+			throttled++
+		case method == http.MethodGet && isTransientStatus(resp.StatusCode):
+			err = errorFromResponse(resp)
+			failed++
+			if failed == maxGetTries {
+				return nil, err
+			}
+			wait = retryAfter(resp, failed-1)
+		case resp.StatusCode < 200 || resp.StatusCode >= 300:
 			return nil, errorFromResponse(resp)
+		default:
+			return resp, nil
 		}
-		return resp, nil
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait to retry: %w; last error: %w", ctx.Err(), err)
+		case <-time.After(wait):
+		}
 	}
-	return nil, fmt.Errorf("request to %s exceeded retry limit after 429 responses", reqURL)
+}
+
+func isTransientStatus(code int) bool {
+	switch code {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 // checkRequestURL refuses any URL that would carry the bearer token to a host
@@ -228,14 +258,18 @@ func checkRequestURL(reqURL string) error {
 	return nil
 }
 
-// retryAfter returns the duration to wait before retrying a 429 response.
-// It reads the Retry-After header (seconds) and falls back to exponential backoff.
+// retryAfter returns the duration to wait before retrying a request that Azure
+// answered. It reads the Retry-After header (seconds) and falls back to backoff.
 func retryAfter(resp *http.Response, attempt int) time.Duration {
 	if s := resp.Header.Get("Retry-After"); s != "" {
 		if n, err := strconv.Atoi(s); err == nil && n > 0 {
 			return time.Duration(n) * time.Second
 		}
 	}
+	return backoff(attempt)
+}
+
+func backoff(attempt int) time.Duration {
 	return time.Duration(1<<attempt) * time.Second
 }
 

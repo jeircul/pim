@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -109,6 +110,90 @@ func TestDoRequestResendsBodyOnRetry(t *testing.T) {
 			t.Errorf("attempt %d body = %q, want %q", i+1, got, payload)
 		}
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestDoRequestRetriesOnlyGetOnServerAndTransportErrors(t *testing.T) {
+	const dropped = 0
+	tests := []struct {
+		name      string
+		method    string
+		answers   []int
+		wantTries int
+		wantWait  time.Duration
+		wantErr   string
+	}{
+		{"GET 503 then 200", http.MethodGet, []int{503, 200}, 2, time.Second, ""},
+		{"GET 500, 502 then 200", http.MethodGet, []int{500, 502, 200}, 3, 3 * time.Second, ""},
+		{"GET 504 three times", http.MethodGet, []int{504, 504, 504}, 3, 3 * time.Second, "HTTP 504"},
+		{"GET dropped then 200", http.MethodGet, []int{dropped, 200}, 2, time.Second, ""},
+		{"GET dropped three times", http.MethodGet, []int{dropped, dropped, dropped}, 3, 3 * time.Second, "connection reset"},
+		{"GET 429 does not use up the tries", http.MethodGet, []int{429, 503, 503, 200}, 4, 4 * time.Second, ""},
+		{"GET 501", http.MethodGet, []int{501}, 1, 0, "HTTP 501"},
+		{"GET 403", http.MethodGet, []int{403}, 1, 0, "HTTP 403"},
+		{"PUT 503", http.MethodPut, []int{503}, 1, 0, "HTTP 503"},
+		{"PUT dropped", http.MethodPut, []int{dropped}, 1, 0, "connection reset"},
+		{"PUT 429 then 200", http.MethodPut, []int{429, 200}, 2, time.Second, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tries := 0
+				c := newClient(staticCredential{}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+					if tries == len(tc.answers) {
+						t.Fatalf("more than %d tries", tries)
+					}
+					status := tc.answers[tries]
+					tries++
+					if status == dropped {
+						return nil, errors.New("connection reset")
+					}
+					return jsonResponse(status, `{}`), nil
+				}))
+				start := time.Now()
+				resp, err := c.doRequest(t.Context(), tc.method, armEndpoint+"/", "token", nil)
+				if err == nil {
+					resp.Body.Close()
+				}
+				if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("err = %v, want %q", err, tc.wantErr)
+				}
+				if tries != tc.wantTries {
+					t.Errorf("tries = %d, want %d", tries, tc.wantTries)
+				}
+				if waited := time.Since(start); waited != tc.wantWait {
+					t.Errorf("waited %v, want %v", waited, tc.wantWait)
+				}
+			})
+		})
+	}
+}
+
+func TestDoRequestStopsRetryWhenTheContextEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(staticCredential{}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			resp := jsonResponse(http.StatusServiceUnavailable, `{}`)
+			resp.Header.Set("Retry-After", "60")
+			return resp, nil
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := c.doRequest(ctx, http.MethodGet, armEndpoint+"/", "token", nil)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "HTTP 503") {
+			t.Errorf("err = %v, want a deadline error that names HTTP 503", err)
+		}
+		if waited := time.Since(start); waited != 5*time.Second {
+			t.Errorf("waited %v, want 5s", waited)
+		}
+	})
 }
 
 func TestDoRequestNilBodySendsNothing(t *testing.T) {
