@@ -51,7 +51,8 @@ type Config struct {
 	// Output
 	Output OutputFormat
 
-	// Config dir override (empty = default ~/.config/pim)
+	// Config dir override. Empty means pim in os.UserConfigDir: ~/.config/pim on
+	// Linux, ~/Library/Application Support/pim on macOS, %APPDATA%\pim on Windows.
 	ConfigDir string
 
 	// CompletionShell is set when Command == CmdCompletion (bash | zsh | fish).
@@ -155,6 +156,10 @@ func Parse(args []string) (Config, error) {
 
 	if cfg.Command != CmdSearch && cfg.MGFilter != "" {
 		return cfg, fmt.Errorf("--mg is only valid for the search command")
+	}
+
+	if cfg.Command != CmdSearch && cfg.Output == OutputTOML {
+		return cfg, fmt.Errorf("--output toml is only valid for the search command; status supports table and json")
 	}
 
 	if cfg.AllowWiden && (cfg.Command != CmdActivate || !cfg.Headless) {

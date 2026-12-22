@@ -2,6 +2,9 @@ package activate
 
 import (
 	"errors"
+	"fmt"
+	"image/color"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -475,5 +478,144 @@ func TestTwoRefusedResourceGroupsWidenedToOneSubscription(t *testing.T) {
 	}
 	if recents := run.deps.Store.RecentActivations(); len(recents) != 1 {
 		t.Errorf("recents = %+v, want one", recents)
+	}
+}
+
+func TestEscClearsTheFilterBeforeItLeavesTheStep(t *testing.T) {
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+	filterState := map[wizardStep]func(Wizard) (bool, string, int){
+		stepRoleList: func(w Wizard) (bool, string, int) {
+			return w.roleList.filtering, w.roleList.filter, len(w.roleList.visible)
+		},
+		stepScopeTree: func(w Wizard) (bool, string, int) {
+			return w.scopeTree.filtering, w.scopeTree.filter, len(w.scopeTree.flat)
+		},
+	}
+	for _, step := range []wizardStep{stepRoleList, stepScopeTree} {
+		for _, applied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("step %d, applied %v", step, applied), func(t *testing.T) {
+				run := startWizard(t, Deps{}, eligible("Reader", mgA, "My Mgmt Group"))
+				if step == stepScopeTree {
+					run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+				}
+				for _, r := range "/zq" {
+					run.send(tea.KeyPressMsg{Code: r, Text: string(r)})
+				}
+				if applied {
+					run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+				}
+				if filtering, filter, rows := filterState[step](run.Wizard); filtering == applied || filter != "zq" || rows != 0 {
+					t.Fatalf("filtering = %v, filter = %q, rows = %d; want %v, zq and no rows", filtering, filter, rows, !applied)
+				}
+
+				w, cmd := run.Update(esc)
+				if filtering, filter, rows := filterState[step](w); w.step != step || cmd != nil || filtering || filter != "" || rows != 1 {
+					t.Fatalf("after the first esc: step = %d, command = %v, filtering = %v, filter = %q, rows = %d; want step %d with no filter", w.step, cmd != nil, filtering, filter, rows, step)
+				}
+
+				w, cmd = w.Update(esc)
+				if step == stepScopeTree {
+					if w.step != stepRoleList {
+						t.Errorf("after the second esc: step = %d, want the role list", w.step)
+					}
+					return
+				}
+				if cmd == nil {
+					t.Fatal("the second esc sends nothing, want WizardCancelMsg")
+				}
+				msg := cmd()
+				if _, ok := msg.(WizardCancelMsg); !ok {
+					t.Errorf("the second esc sends %T, want WizardCancelMsg", msg)
+				}
+			})
+		}
+	}
+}
+
+func TestWithThemeReachesEveryStep(t *testing.T) {
+	dark := styles.NewTheme(true)
+	role := eligible("Reader", mgA, "My Mgmt Group")
+	run := startWizard(t, Deps{}, role)
+	run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+	w := run.Wizard
+	w.scopeTree.root.loading = true
+	w.options = NewOptions(dark, styles.DefaultKeyMap, 60, nil, "")
+	w.confirm = NewConfirm(dark, styles.DefaultKeyMap, []activationItem{{role: role, targetScope: sub0, status: statusRunning}}, 60, "test", "p", nil)
+	loading := New(dark, styles.DefaultKeyMap, w.deps)
+
+	for name, w := range map[string]Wizard{"loading": loading, "loaded": w} {
+		w = w.WithTheme(styles.NewTheme(false))
+		for step := stepRoleList; step <= stepConfirm; step++ {
+			if name == "loading" && step != stepRoleList {
+				continue
+			}
+			w.step = step
+			view := w.View()
+			for _, c := range []color.Color{dark.Accent, dark.Muted, dark.Success} {
+				r, g, b, _ := c.RGBA()
+				if strings.Contains(view, fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)) {
+					t.Errorf("%s: step %d uses the dark color %v", name, step, c)
+				}
+			}
+		}
+	}
+}
+
+func TestStatusBarHintsNameTheKeysThatWork(t *testing.T) {
+	enter, esc, q := tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEscape}, tea.KeyPressMsg{Code: 'q', Text: "q"}
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	bar := func(w Wizard) string {
+		lines := strings.Split(strings.TrimSpace(ansi.ReplaceAllString(w.View(), "")), "\n")
+		return lines[len(lines)-1]
+	}
+	check := func(w Wizard, want, wrong []string) {
+		t.Helper()
+		for _, hint := range want {
+			if !strings.Contains(bar(w), hint) {
+				t.Errorf("step %d: bar %q does not contain %q", w.step, bar(w), hint)
+			}
+		}
+		for _, hint := range wrong {
+			if strings.Contains(bar(w), hint) {
+				t.Errorf("step %d: bar %q contains %q", w.step, bar(w), hint)
+			}
+		}
+	}
+
+	run := startWizard(t, Deps{Justific: "test"}, eligible("Reader", mgA, "My Mgmt Group"))
+	check(run.Wizard, []string{"enter select", "esc back"}, []string{"q quit"})
+	if _, cmd := run.Update(q); cmd == nil {
+		t.Error("q on the role list does nothing, want WizardCancelMsg")
+	} else if _, ok := cmd().(WizardCancelMsg); !ok {
+		t.Error("q on the role list does not go back")
+	}
+
+	run.send(enter)
+	check(run.Wizard, []string{"space toggle", "enter confirm", "esc back"}, []string{"→ confirm", "enter select"})
+	run.send(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	run.send(enter)
+	if run.step != stepOptions {
+		t.Fatalf("step = %d after enter on the scope tree, want the options", run.step)
+	}
+
+	check(run.Wizard, []string{"enter next", "esc back"}, []string{"q quit", "enter select"})
+	run.send(enter)
+	check(run.Wizard, []string{"enter next"}, []string{"esc back"})
+	if w, _ := run.Update(esc); w.step != stepOptions || !w.options.focusJust {
+		t.Errorf("step = %d after esc in the justification field, want the field to keep the focus", w.step)
+	}
+	run.send(enter)
+	if run.step != stepConfirm {
+		t.Fatalf("step = %d after enter on the options, want the confirm step", run.step)
+	}
+
+	check(run.Wizard, []string{"enter confirm", "esc back", "q quit"}, []string{"← back", "q cancel"})
+	if _, cmd := run.Update(q); cmd == nil {
+		t.Error("q on the confirm step does nothing, want a quit")
+	} else if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Error("q on the confirm step does not quit")
+	}
+	if w, _ := run.Update(esc); w.step != stepOptions {
+		t.Errorf("step = %d after esc on the confirm step, want the options", w.step)
 	}
 }

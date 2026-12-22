@@ -2,6 +2,7 @@ package state
 
 import (
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -31,8 +32,12 @@ func TestStoreFavorites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.UpsertFavorite(Favorite{Label: "prod", Role: "Reader", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1})
-	s.UpsertFavorite(Favorite{Label: "dev", Role: "Owner", Scope: "/subscriptions/xyz", Duration: "2h", Justification: "test reason", Key: 2})
+	if err := s.AddFavorite(Favorite{Label: "prod", Role: "Reader", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddFavorite(Favorite{Label: "dev", Role: "Owner", Scope: "/subscriptions/xyz", Duration: "2h", Justification: "test reason", Key: 2}); err != nil {
+		t.Fatal(err)
+	}
 
 	f, ok := s.FavoriteByKey(1)
 	if !ok || f.Label != "prod" {
@@ -40,15 +45,52 @@ func TestStoreFavorites(t *testing.T) {
 	}
 
 	// Update
-	s.UpsertFavorite(Favorite{Label: "prod", Role: "Contributor", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1})
+	if err := s.ReplaceFavorite(0, Favorite{Label: "prod", Role: "Contributor", Scope: "/subscriptions/abc", Duration: "1h", Justification: "test reason", Key: 1}); err != nil {
+		t.Fatal(err)
+	}
 	f, _ = s.FavoriteByKey(1)
 	if f.Role != "Contributor" {
 		t.Fatalf("expected updated role Contributor, got %q", f.Role)
 	}
 
-	s.RemoveFavorite("dev")
+	if err := s.RemoveFavorite(1); err != nil {
+		t.Fatal(err)
+	}
 	if len(s.Config.Favorites) != 1 {
 		t.Fatalf("expected 1 favorite after remove, got %d", len(s.Config.Favorites))
+	}
+}
+
+func TestRemoveFavoriteRefusesABadIndex(t *testing.T) {
+	s := &Store{Config: Config{Favorites: []Favorite{{Label: "a"}}}}
+	for _, i := range []int{-1, 1} {
+		if err := s.RemoveFavorite(i); err == nil || len(s.Favorites()) != 1 {
+			t.Errorf("RemoveFavorite(%d) = %v with %d favorites left, want an error and 1", i, err, len(s.Favorites()))
+		}
+	}
+}
+
+func TestReplaceFavorite(t *testing.T) {
+	a, b := Favorite{Label: "a", Key: 1}, Favorite{Label: "b", Key: 2}
+	for _, tc := range []struct {
+		name    string
+		have    []Favorite
+		index   int
+		fav     Favorite
+		want    []Favorite
+		wantErr bool
+	}{
+		{"new label", []Favorite{a, b}, 0, Favorite{Label: "c"}, []Favorite{{Label: "c"}, b}, false},
+		{"same label", []Favorite{a, b}, 1, Favorite{Label: "b", Key: 3}, []Favorite{a, {Label: "b", Key: 3}}, false},
+		{"second of two equal labels", []Favorite{a, a}, 1, Favorite{Label: "a", Key: 3}, []Favorite{a, {Label: "a", Key: 3}}, false},
+		{"label in use", []Favorite{a, b}, 1, Favorite{Label: "a"}, []Favorite{a, b}, true},
+		{"no such index", []Favorite{a, b}, 2, Favorite{Label: "c"}, []Favorite{a, b}, true},
+	} {
+		s := &Store{Config: Config{Favorites: slices.Clone(tc.have)}}
+		err := s.ReplaceFavorite(tc.index, tc.fav)
+		if got := s.Favorites(); (err != nil) != tc.wantErr || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: favorites, err = %+v, %v; want %+v, error = %v", tc.name, got, err, tc.want, tc.wantErr)
+		}
 	}
 }
 
@@ -99,7 +141,9 @@ func TestStoreConfigPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.UpsertFavorite(Favorite{Label: "test", Role: "Reader", Scope: "/sub/abc", Duration: "1h", Justification: "test reason", Key: 3})
+	if err := s.AddFavorite(Favorite{Label: "test", Role: "Reader", Scope: "/sub/abc", Duration: "1h", Justification: "test reason", Key: 3}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SaveConfig(); err != nil {
 		t.Fatal(err)
 	}

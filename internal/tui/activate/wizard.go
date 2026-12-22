@@ -97,6 +97,19 @@ func (w Wizard) WithSize(width, height int) Wizard {
 	return w
 }
 
+// WithTheme returns a copy of w with theme on all step models.
+func (w Wizard) WithTheme(theme styles.Theme) Wizard {
+	w.theme = theme
+	w.roleList.theme = theme
+	w.roleList.spinner = w.roleList.spinner.WithStyle(theme.Active)
+	w.scopeTree.theme = theme
+	w.scopeTree.spinner = w.scopeTree.spinner.WithStyle(theme.Active)
+	w.options.theme = theme
+	w.confirm.theme = theme
+	w.confirm.spinner = w.confirm.spinner.WithStyle(theme.Active)
+	return w
+}
+
 // Init starts the first step (or fast-forwards if flags allow).
 func (w Wizard) Init() tea.Cmd {
 	return w.roleList.Init()
@@ -184,13 +197,11 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 	var consumed bool
 	switch w.step {
 	case stepRoleList:
-		prev := w.roleList
+		consumed = filterConsumes(msg, w.roleList.filtering, w.roleList.filter)
 		w.roleList, cmd = w.roleList.Update(msg)
-		consumed = roleListConsumed(prev, w.roleList, msg)
 	case stepScopeTree:
-		prev := w.scopeTree
+		consumed = filterConsumes(msg, w.scopeTree.filtering, w.scopeTree.filter)
 		w.scopeTree, cmd = w.scopeTree.Update(msg)
-		consumed = scopeTreeConsumed(prev, w.scopeTree, msg)
 	case stepOptions:
 		w.options, cmd = w.options.Update(msg)
 	case stepConfirm:
@@ -277,33 +288,15 @@ func (w Wizard) handleAutoConfirm() (Wizard, tea.Cmd) {
 	return w, tea.Batch(append([]tea.Cmd{w.confirm.spinner.Init()}, cmds...)...)
 }
 
-// roleListConsumed reports whether the rolelist consumed the message.
-// It returns true when the list was in filter mode (the key typed into the filter).
-func roleListConsumed(prev, next RoleList, msg tea.Msg) bool {
+// filterConsumes reports whether a step with a "/" filter consumes msg. It takes
+// the filter state from before the key: every key goes to an open filter, and esc
+// clears an applied one.
+func filterConsumes(msg tea.Msg, filtering bool, filter string) bool {
 	kp, ok := msg.(tea.KeyPressMsg)
 	if !ok {
 		return false
 	}
-	// If the list was filtering, it consumed everything except enter/esc that exit filter.
-	if prev.filtering {
-		s := kp.String()
-		return s != "enter" && s != "esc"
-	}
-	return false
-}
-
-// scopeTreeConsumed reports whether the scope tree consumed the message.
-// It returns true when the tree was filtering (all keys including enter/esc that exit
-// filter mode) or when "/" opened filter mode.
-func scopeTreeConsumed(prev, next ScopeTree, msg tea.Msg) bool {
-	kp, ok := msg.(tea.KeyPressMsg)
-	if !ok {
-		return false
-	}
-	if prev.filtering {
-		return true
-	}
-	return kp.String() == "/" && next.filtering
+	return filtering || kp.String() == "esc" && filter != ""
 }
 
 // View renders the current step with a wizard header.

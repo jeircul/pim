@@ -137,7 +137,7 @@ A request that Azure denies, cancels or fails exits `1`.
 
 ## 🚩 Flags
 
-pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only" on every other command.
+pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only", and `--output toml`, on every other command.
 
 | Flag | Used by | Meaning |
 |---|---|---|
@@ -300,7 +300,7 @@ key               = 2
 ```
 
 - `scope` is where pim activates the role. `schedule_id` names the eligibility that allows it.
-- Give each favorite its own `label`. pim uses the label to save and delete a favorite.
+- Give each favorite its own `label`, to tell them apart. The favorites screen refuses a label that another favorite has.
 - The dashboard key activates a favorite at once when `role`, `scope`, `duration` and `justification` are set. The result shows on the dashboard.
 - For a favorite with a missing field, the dashboard key shows an error. Press `f` and select the favorite: the wizard then asks for the field.
 - The favorites screen (`f`) rewrites `config.toml` when you save, and drops your comments.

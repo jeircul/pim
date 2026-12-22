@@ -258,9 +258,9 @@ func (m Confirm) View() string {
 	sb.WriteString(m.theme.Subtle.Render(fmt.Sprintf("Justification: %q", m.justification)) + "\n\n")
 
 	if !m.submitted {
-		hints := []key.Binding{m.keys.Enter, m.keys.Back, m.keys.Quit}
+		hints := []key.Binding{m.keys.Back, m.keys.Quit}
 		sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
-			"enter confirm  ← back  q cancel"))
+			"enter confirm"))
 	}
 
 	return sb.String()

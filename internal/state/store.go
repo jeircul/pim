@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,13 +72,13 @@ type Preferences struct {
 	DefaultDuration string `toml:"default_duration"`
 }
 
-// Config is the hand-editable config file (~/.config/pim/config.toml).
+// Config is the hand-editable config.toml in the config directory.
 type Config struct {
 	Preferences Preferences `toml:"preferences"`
 	Favorites   []Favorite  `toml:"favorites"`
 }
 
-// State is auto-managed runtime state (~/.config/pim/state.toml).
+// State is the auto-managed runtime state, state.toml in the config directory.
 type State struct {
 	Version              int                `toml:"version"`
 	RecentJustifications []string           `toml:"recent_justifications"`
@@ -93,7 +94,9 @@ type Store struct {
 }
 
 // New opens (or initialises) the store at the given directory.
-// Pass an empty string to use the platform default: $XDG_CONFIG_HOME/pim on Linux/macOS (falls back to ~/.config/pim), %APPDATA%\pim on Windows.
+// Pass an empty string to use the platform default: $XDG_CONFIG_HOME/pim on Linux
+// (falls back to ~/.config/pim), ~/Library/Application Support/pim on macOS,
+// %APPDATA%\pim on Windows.
 func New(dir string) (*Store, error) {
 	if dir == "" {
 		cfgDir, err := os.UserConfigDir()
@@ -240,30 +243,58 @@ func (s *Store) FavoriteByKey(key int) (Favorite, bool) {
 	return Favorite{}, false
 }
 
-// UpsertFavorite adds or replaces a favorite by label.
-func (s *Store) UpsertFavorite(f Favorite) {
+// AddFavorite appends f. It refuses a label that another favorite has.
+func (s *Store) AddFavorite(f Favorite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, existing := range s.Config.Favorites {
-		if existing.Label == f.Label {
-			s.Config.Favorites[i] = f
-			return
-		}
+	if err := s.checkLabel(f.Label); err != nil {
+		return err
 	}
 	s.Config.Favorites = append(s.Config.Favorites, f)
+	return nil
 }
 
-// RemoveFavorite deletes a favorite by label.
-func (s *Store) RemoveFavorite(label string) {
+func (s *Store) checkLabel(label string) error {
+	if slices.ContainsFunc(s.Config.Favorites, func(f Favorite) bool { return f.Label == label }) {
+		return fmt.Errorf("label %q is in use by another favorite", label)
+	}
+	return nil
+}
+
+// ReplaceFavorite replaces the favorite at index i of Favorites with f. It
+// refuses a new label that another favorite has, and then changes nothing. A new
+// role clears ScheduleID and EligibilityScope, because they name the eligibility
+// of the old one. A new scope clears them too, except for a management group
+// eligibility: scope strings do not show what is under it, and ARM validates that.
+func (s *Store) ReplaceFavorite(i int, f Favorite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := s.Config.Favorites[:0]
-	for _, f := range s.Config.Favorites {
-		if f.Label != label {
-			out = append(out, f)
+	if i < 0 || i >= len(s.Config.Favorites) {
+		return fmt.Errorf("replace favorite %d of %d: no such favorite", i, len(s.Config.Favorites))
+	}
+	old := s.Config.Favorites[i]
+	if f.Label != old.Label {
+		if err := s.checkLabel(f.Label); err != nil {
+			return err
 		}
 	}
-	s.Config.Favorites = out
+	if f.Role != old.Role || f.Scope != old.Scope && !azure.IsManagementGroupScope(old.EligibilityScope) {
+		f.ScheduleID = ""
+		f.EligibilityScope = ""
+	}
+	s.Config.Favorites[i] = f
+	return nil
+}
+
+// RemoveFavorite deletes the favorite at index i of Favorites.
+func (s *Store) RemoveFavorite(i int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < 0 || i >= len(s.Config.Favorites) {
+		return fmt.Errorf("remove favorite %d of %d: no such favorite", i, len(s.Config.Favorites))
+	}
+	s.Config.Favorites = slices.Delete(s.Config.Favorites, i, i+1)
+	return nil
 }
 
 // DefaultDurationMinutes returns the configured default duration in minutes.

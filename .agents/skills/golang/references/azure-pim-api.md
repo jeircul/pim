@@ -54,7 +54,7 @@ The call has no scope prefix, so it covers the tenant. `asTarget()` limits it to
 
 ## Active assignments
 
-Same shape, with `memberType`, `startDateTime` and `endDateTime`. No `endDateTime` means a permanent assignment. pim does not deactivate a permanent assignment, or one with `memberType` `Inherited`.
+Same shape, with `memberType`, `startDateTime` and `endDateTime`. The top-level `name` is the GUID of the instance, and status JSON prints it as `Name`. No `endDateTime` means a permanent assignment. pim does not deactivate a permanent assignment, or one with `memberType` `Inherited`.
 
 ## Activate
 

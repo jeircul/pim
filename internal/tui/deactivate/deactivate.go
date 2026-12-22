@@ -61,6 +61,7 @@ type Model struct {
 	skipped     int // permanent + inherited assignments hidden from the list
 	cursor      int
 	step        deactStep
+	submitted   bool
 	loading     bool
 	err         error
 	width       int
@@ -87,6 +88,13 @@ func New(
 		deactivate:  deactivateFunc,
 		principalID: principalID,
 	}
+}
+
+// WithTheme returns a copy of m that renders with theme.
+func (m Model) WithTheme(theme styles.Theme) Model {
+	m.theme = theme
+	m.spinner = m.spinner.WithStyle(theme.Active)
+	return m
 }
 
 type loadMsg struct {
@@ -181,9 +189,15 @@ func (m Model) updateSelect(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+// updateConfirm ignores every key after submission, because leaving would drop
+// the results and a second enter would send each request again.
 func (m Model) updateConfirm(msg tea.KeyPressMsg) (Model, tea.Cmd) {
+	if m.submitted {
+		return m, nil
+	}
 	switch {
 	case key.Matches(msg, m.keys.Enter):
+		m.submitted = true
 		cmds := make([]tea.Cmd, 0, m.countSelected())
 		for i := range m.items {
 			if m.items[i].selected {
@@ -317,9 +331,11 @@ func (m Model) View() string {
 				it.assignment.RoleName, scope, stateStr))
 		}
 		sb.WriteString("\n")
-		hints := []key.Binding{m.keys.Enter, m.keys.Back}
-		sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
-			"enter confirm  ← back  q cancel"))
+		if !m.submitted {
+			hints := []key.Binding{m.keys.Back}
+			sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
+				"enter confirm  q cancel"))
+		}
 	}
 
 	return sb.String()

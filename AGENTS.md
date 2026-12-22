@@ -72,7 +72,7 @@ GOTOOLCHAIN=local SSL_CERT_FILE=/tmp/ca-bundle.crt go mod tidy
 
 - `newFlagSet` in `internal/app/config.go` defines every flag. `TestEveryFlagIsDocumentedAndCompleted` fails when `pim help`, the README Flags section or a completion script misses one.
 - A completion script offers a flag only for the commands that use it, although the parser accepts more.
-- `Parse` rejects `--mg`, `--allow-widen`, `--check` and `--pre` on a command that does not use them.
+- `Parse` rejects `--mg`, `--allow-widen`, `--check`, `--pre` and `--output toml` on a command that does not use them.
 - A parse error prints one error and a pointer to `pim help`, never the full help.
 - Durations run from 30m to 24h, and a value outside is an error. pim rounds to 30 minutes, and prints and records the rounded value.
 - `DefaultContext` gives `pim search` 10 minutes, and other headless commands and `pim update` 2 minutes. The TUI has no total budget: each call has its own timeout.

@@ -336,6 +336,34 @@ func TestGetEligibleRolesListsInstancesAndKeepsTheScheduleID(t *testing.T) {
 	}
 }
 
+func TestGetActiveAssignmentsFillsEveryField(t *testing.T) {
+	const (
+		sub  = "/subscriptions/00000000-0000-0000-0000-000000000000"
+		name = "00000000-0000-0000-0000-000000000001"
+	)
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"value":[{
+			"name":"`+name+`",
+			"properties":{
+				"scope":"`+sub+`",
+				"roleDefinitionId":"my-role-definition",
+				"memberType":"Direct",
+				"endDateTime":"2030-01-01T00:00:00Z",
+				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Reader"}}}}]}`)
+	}))
+	got, err := c.GetActiveAssignments(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ActiveAssignment{{
+		Name: name, Scope: sub, ScopeDisplay: "my-subscription", RoleName: "Reader",
+		RoleDefinitionID: "my-role-definition", EndDateTime: "2030-01-01T00:00:00Z", MemberType: "Direct",
+	}}
+	if !slices.Equal(got, want) {
+		t.Errorf("assignments = %+v, want %+v", got, want)
+	}
+}
+
 func TestActivateRoleRejectsCraftedScope(t *testing.T) {
 	var hits atomic.Int32
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

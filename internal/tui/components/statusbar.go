@@ -18,9 +18,8 @@ func RenderStatusBar(helpKeyStyle, helpDescStyle, subtleStyle lipgloss.Style, hi
 		h := b.Help()
 		parts = append(parts, helpKeyStyle.Render(h.Key)+" "+helpDescStyle.Render(h.Desc))
 	}
-	bar := strings.Join(parts, "  ")
 	if msg != "" {
-		bar += "  " + subtleStyle.Render(msg)
+		parts = append(parts, subtleStyle.Render(msg))
 	}
-	return bar
+	return strings.Join(parts, "  ")
 }

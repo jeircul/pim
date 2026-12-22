@@ -10,7 +10,6 @@ type KeyMap struct {
 	Activate   key.Binding
 	Deactivate key.Binding
 	Status     key.Binding
-	Dashboard  key.Binding
 	Favorites  key.Binding
 	Recent     key.Binding
 	Up         key.Binding
@@ -45,10 +44,6 @@ var DefaultKeyMap = KeyMap{
 		key.WithKeys("s"),
 		key.WithHelp("s", "status"),
 	),
-	Dashboard: key.NewBinding(
-		key.WithKeys("d"),
-		key.WithHelp("d", "dashboard"),
-	),
 	Favorites: key.NewBinding(
 		key.WithKeys("f"),
 		key.WithHelp("f", "favorites"),
@@ -71,6 +66,6 @@ var DefaultKeyMap = KeyMap{
 	),
 	Refresh: key.NewBinding(
 		key.WithKeys("r"),
-		key.WithHelp("r", "refresh"),
+		key.WithHelp("r", "refresh status"),
 	),
 }

@@ -520,9 +520,9 @@ func (m ScopeTree) View() string {
 		sb.WriteString(m.theme.Subtle.Render(fmt.Sprintf("%d selected", count)) + "\n")
 	}
 
-	hints := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Back}
+	hints := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Back}
 	sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
-		"h/l collapse/expand  space toggle  / filter  → confirm"))
+		"h/l collapse/expand  space toggle  / filter  enter confirm"))
 
 	return sb.String()
 }

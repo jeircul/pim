@@ -214,6 +214,29 @@ func TestMGFlagRejectedOutsideSearch(t *testing.T) {
 	}
 }
 
+func TestTOMLOutputRejectedOutsideSearch(t *testing.T) {
+	for _, args := range [][]string{
+		{"status", "--headless", "--output", "toml"},
+		{"status", "-o", "TOML"},
+		{"--headless", "-o", "toml"},
+		{"activate", "--headless", "-o", "toml"},
+	} {
+		if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "status supports table and json") {
+			t.Errorf("Parse(%v) error = %v, want one that names the status formats", args, err)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"search", "-o", "toml"},
+		{"status", "--headless", "-o", "json"},
+		{"status", "--headless", "-o", "table"},
+	} {
+		if _, err := Parse(args); err != nil {
+			t.Errorf("Parse(%v) unexpected error: %v", args, err)
+		}
+	}
+}
+
 func TestParse_update(t *testing.T) {
 	for _, args := range [][]string{
 		{"update", "--role", "Reader"},
