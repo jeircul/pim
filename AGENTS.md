@@ -122,7 +122,7 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
   - Targets → `RoleListResolvedMsg` → options or confirm.
   - Typed error with `AutoSubmit` → error state and `WizardFailedMsg`. Nothing activates, and Enter is inert.
   - Typed error without `AutoSubmit` → notice line, and the list keeps the roles a manual pick can take further. A manual pick resolves that role alone. A partial or blank `--scope` then opens the scope tree with nothing selected.
-- `autoAdvance` without scope filters selects a single role and opens the scope tree. With `AutoSubmit` it does not select an RG role, because no step would name the scope.
+- `autoAdvance` without scope filters selects a single role. A subscription or MG role opens the scope tree; an RG or resource role goes to options. With `AutoSubmit` it does not select an RG role, because no step would name the scope.
 - A favorite or recent entry's `role` and `scope` replace `--role` and `--scope` (`wizardDeps` in `app.go`).
 - `RecentActivation.EligibilityScope` stores the ARM eligibility path at activation time. Re-activation from the Recent screen uses it, after `ScheduleID`, only to pick the role. The target is always the recorded `Scope`.
 - `pim search --output toml` generates paste-ready `[[favorites]]` blocks with `scope`, `eligibility_scope` (MG-inherited roles only), and `schedule_id` pre-filled. Users fill in `duration`, `justification`, and `key` only. Never write `schedule_id` or `eligibility_scope` by hand.
