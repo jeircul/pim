@@ -1,6 +1,8 @@
 package favorites
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -38,6 +40,35 @@ func TestEditorTakesEveryPrintableKey(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	if m.edit.Label != text {
 		t.Errorf("Label = %q after backspace, want %q", m.edit.Label, text)
+	}
+}
+
+func TestRenameReplacesTheFavorite(t *testing.T) {
+	first, second := state.Favorite{Label: "a", Role: "Reader", Key: 1}, state.Favorite{Label: "b", Role: "Owner", Key: 2}
+	renamed := second
+	renamed.Label = "bc"
+	for _, tc := range []struct {
+		name string
+		keys []tea.KeyPressMsg
+		want []state.Favorite
+		view string
+	}{
+		{"new label", []tea.KeyPressMsg{{Code: 'c', Text: "c"}}, []state.Favorite{first, renamed}, "bc"},
+		{"label of another favorite", []tea.KeyPressMsg{{Code: tea.KeyBackspace}, {Code: 'a', Text: "a"}},
+			[]state.Favorite{first, second}, `label "a" is in use`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := typeText(newTestModel(t, first, second), "je")
+			for _, k := range append(tc.keys, tea.KeyPressMsg{Code: tea.KeyEnter}) {
+				m, _ = m.Update(k)
+			}
+			if got := m.store.Favorites(); !slices.Equal(got, tc.want) {
+				t.Errorf("favorites = %+v, want %+v", got, tc.want)
+			}
+			if view := m.View(); !strings.Contains(view, tc.view) {
+				t.Errorf("view does not contain %q:\n%s", tc.view, view)
+			}
+		})
 	}
 }
 

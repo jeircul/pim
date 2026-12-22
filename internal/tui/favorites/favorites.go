@@ -107,12 +107,14 @@ func (m Model) updateList(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, func() tea.Msg { return ActivateMsg{Favorite: fav} }
 		}
 	case msg.String() == "n":
+		m.saveErr = nil
 		m.editIdx = -1
 		m.edit = state.Favorite{}
 		m.editFld = fieldLabel
 		m.step = favStepEdit
 	case msg.String() == "e":
 		if len(favs) > 0 {
+			m.saveErr = nil
 			m.editIdx = m.cursor
 			m.edit = favs[m.cursor]
 			m.editFld = fieldLabel
@@ -139,7 +141,12 @@ func (m Model) updateEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.editFld--
 		}
 	case "enter":
-		m.store.UpsertFavorite(m.edit)
+		if m.editIdx == -1 {
+			m.store.UpsertFavorite(m.edit)
+		} else if err := m.store.ReplaceFavorite(m.editIdx, m.edit); err != nil {
+			m.saveErr = err
+			return m, nil
+		}
 		if err := m.store.SaveConfig(); err != nil {
 			m.saveErr = fmt.Errorf("save favorite: %w", err)
 		} else {
@@ -147,6 +154,7 @@ func (m Model) updateEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		m.step = favStepList
 	case "esc":
+		m.saveErr = nil
 		m.step = favStepList
 	case "backspace":
 		m.edit = m.deleteChar(m.edit, m.editFld)
@@ -281,6 +289,9 @@ func (m Model) View() string {
 			sb.WriteString("  " + label + m.theme.Bold.Render(val) + cursor + "\n")
 		}
 		sb.WriteString("\n")
+		if m.saveErr != nil {
+			sb.WriteString(m.theme.DangerText.Render(m.saveErr.Error()) + "\n\n")
+		}
 		hints := []key.Binding{m.keys.Enter, m.keys.Back}
 		sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
 			"tab next field  enter save  esc cancel"))

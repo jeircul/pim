@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -251,6 +252,22 @@ func (s *Store) UpsertFavorite(f Favorite) {
 		}
 	}
 	s.Config.Favorites = append(s.Config.Favorites, f)
+}
+
+// ReplaceFavorite replaces the favorite at index i of Favorites with f. It
+// refuses a new label that another favorite has, and then changes nothing.
+func (s *Store) ReplaceFavorite(i int, f Favorite) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < 0 || i >= len(s.Config.Favorites) {
+		return fmt.Errorf("replace favorite %d of %d: no such favorite", i, len(s.Config.Favorites))
+	}
+	if f.Label != s.Config.Favorites[i].Label &&
+		slices.ContainsFunc(s.Config.Favorites, func(o Favorite) bool { return o.Label == f.Label }) {
+		return fmt.Errorf("label %q is in use by another favorite", f.Label)
+	}
+	s.Config.Favorites[i] = f
+	return nil
 }
 
 // RemoveFavorite deletes a favorite by label.

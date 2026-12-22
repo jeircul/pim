@@ -2,6 +2,7 @@ package state
 
 import (
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -49,6 +50,30 @@ func TestStoreFavorites(t *testing.T) {
 	s.RemoveFavorite("dev")
 	if len(s.Config.Favorites) != 1 {
 		t.Fatalf("expected 1 favorite after remove, got %d", len(s.Config.Favorites))
+	}
+}
+
+func TestReplaceFavorite(t *testing.T) {
+	a, b := Favorite{Label: "a", Key: 1}, Favorite{Label: "b", Key: 2}
+	for _, tc := range []struct {
+		name    string
+		have    []Favorite
+		index   int
+		fav     Favorite
+		want    []Favorite
+		wantErr bool
+	}{
+		{"new label", []Favorite{a, b}, 0, Favorite{Label: "c"}, []Favorite{{Label: "c"}, b}, false},
+		{"same label", []Favorite{a, b}, 1, Favorite{Label: "b", Key: 3}, []Favorite{a, {Label: "b", Key: 3}}, false},
+		{"second of two equal labels", []Favorite{a, a}, 1, Favorite{Label: "a", Key: 3}, []Favorite{a, {Label: "a", Key: 3}}, false},
+		{"label in use", []Favorite{a, b}, 1, Favorite{Label: "a"}, []Favorite{a, b}, true},
+		{"no such index", []Favorite{a, b}, 2, Favorite{Label: "c"}, []Favorite{a, b}, true},
+	} {
+		s := &Store{Config: Config{Favorites: slices.Clone(tc.have)}}
+		err := s.ReplaceFavorite(tc.index, tc.fav)
+		if got := s.Favorites(); (err != nil) != tc.wantErr || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: favorites, err = %+v, %v; want %+v, error = %v", tc.name, got, err, tc.want, tc.wantErr)
+		}
 	}
 }
 
