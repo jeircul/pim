@@ -263,8 +263,9 @@ func (s *Store) checkLabel(label string) error {
 
 // ReplaceFavorite replaces the favorite at index i of Favorites with f. It
 // refuses a new label that another favorite has, and then changes nothing. A new
-// role or scope clears ScheduleID and EligibilityScope, because they name the
-// eligibility of the old one.
+// role clears ScheduleID and EligibilityScope, because they name the eligibility
+// of the old one. A new scope clears them too, except for a management group
+// eligibility: scope strings do not show what is under it, and ARM validates that.
 func (s *Store) ReplaceFavorite(i int, f Favorite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -277,7 +278,7 @@ func (s *Store) ReplaceFavorite(i int, f Favorite) error {
 			return err
 		}
 	}
-	if f.Role != old.Role || f.Scope != old.Scope {
+	if f.Role != old.Role || f.Scope != old.Scope && !azure.IsManagementGroupScope(old.EligibilityScope) {
 		f.ScheduleID = ""
 		f.EligibilityScope = ""
 	}

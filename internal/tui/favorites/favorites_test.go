@@ -108,20 +108,28 @@ func TestDeleteRemovesOnlyTheSelectedFavorite(t *testing.T) {
 }
 
 func TestEditOfRoleOrScopeForgetsTheEligibility(t *testing.T) {
-	fav := state.Favorite{Label: "a", Role: "Reader", Scope: "/subscriptions/my-subscription",
-		EligibilityScope: "my-eligibility-scope", ScheduleID: "my-schedule"}
+	const (
+		sub = "/subscriptions/00000000-0000-0000-0000-000000000000"
+		mg  = "/providers/Microsoft.Management/managementGroups/my-mgmt-group"
+	)
 	tab, x, backspace := tea.KeyPressMsg{Code: tea.KeyTab}, tea.KeyPressMsg{Code: 'x', Text: "x"}, tea.KeyPressMsg{Code: tea.KeyBackspace}
 	for _, tc := range []struct {
-		name string
-		keys []tea.KeyPressMsg
-		keep bool
+		name        string
+		eligibility string
+		keys        []tea.KeyPressMsg
+		keep        bool
 	}{
-		{"role", []tea.KeyPressMsg{tab, x}, false},
-		{"scope", []tea.KeyPressMsg{tab, tab, x}, false},
-		{"label and duration", []tea.KeyPressMsg{x, tab, tab, tab, x}, true},
-		{"role typed and restored", []tea.KeyPressMsg{tab, x, backspace}, true},
+		{"role under a management group", mg, []tea.KeyPressMsg{tab, x}, false},
+		{"role under a subscription", sub, []tea.KeyPressMsg{tab, x}, false},
+		{"scope under a management group", mg, []tea.KeyPressMsg{tab, tab, x}, true},
+		{"scope under a subscription", sub, []tea.KeyPressMsg{tab, tab, x}, false},
+		{"scope without an eligibility scope", "", []tea.KeyPressMsg{tab, tab, x}, false},
+		{"role and scope under a management group", mg, []tea.KeyPressMsg{tab, x, tab, x}, false},
+		{"label and duration", sub, []tea.KeyPressMsg{x, tab, tab, tab, x}, true},
+		{"role typed and restored", sub, []tea.KeyPressMsg{tab, x, backspace}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			fav := state.Favorite{Label: "a", Role: "Reader", Scope: sub, EligibilityScope: tc.eligibility, ScheduleID: "my-schedule"}
 			m := typeText(newTestModel(t, fav), "e")
 			for _, k := range append(tc.keys, tea.KeyPressMsg{Code: tea.KeyEnter}) {
 				m, _ = m.Update(k)
