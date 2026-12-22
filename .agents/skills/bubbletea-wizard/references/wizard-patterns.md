@@ -139,7 +139,6 @@ func (w Wizard) startNextScopeTree() (Wizard, tea.Cmd) {
     w.scopeTree.width = w.width
     w.scopeTree.height = w.height
     w.step = stepScopeTree
-    w.scopeVisited = true
     return w, w.scopeTree.Init()
 }
 ```
@@ -159,25 +158,16 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
         return w, func() tea.Msg { return WizardCancelMsg{} }
     case stepScopeTree:
         w.step = stepRoleList
-        return w, w.roleList.Init()
+        return w, nil
     case stepOptions:
-        if w.scopeVisited {
+        if len(w.treeRoles) > 0 {
             w.items = nil
-            var treeRoles []azure.Role
-            for _, r := range w.selectedRoles {
-                switch r.ScopeKind() {
-                case azure.ScopeManagementGroup, azure.ScopeSubscription:
-                    if w.scopeOverride(r) == "" {
-                        treeRoles = append(treeRoles, r)
-                    }
-                }
-            }
-            w.scopeQueue = treeRoles
+            w.scopeQueue = w.treeRoles
             w.step = stepScopeTree
             return w, w.scopeTree.Init()
         }
         w.step = stepRoleList
-        return w, w.roleList.Init()
+        return w, nil
     case stepConfirm:
         w.step = stepOptions
         return w, w.options.Init()
@@ -187,7 +177,7 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 ```
 
 `w.items = nil` clears accumulated scope selections before re-entering the scope tree.
-`w.scopeQueue` is rebuilt from `w.selectedRoles` — the queue was consumed during the forward
+`w.scopeQueue` is rebuilt from `w.treeRoles` — the queue was consumed during the forward
 pass and cannot be reused.
 
 ---

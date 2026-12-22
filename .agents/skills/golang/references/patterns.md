@@ -277,44 +277,26 @@ Flag names are the source of truth: keep `internal/app/config.go` and completion
 
 ## ARM scope matching precedence
 
-`internal/azure/scopes.go` defines the canonical matching contract used by both `wizard.scopeOverride` and `rolelist.autoAdvance`.
+`internal/resolve` is the only place that maps role and scope filters to activation targets.
+Headless mode and `rolelist.autoAdvance` both call it.
 
-**Rule**: ARM child-path check first, display-name substring fallback second.
+**Rule**: the target scope is the scope the user named, never the scope of the eligibility.
 
 ```go
-// ScopeMatches reports whether filter matches a role's scope.
-// ARM child-path check runs first; display-name substring is the fallback.
-func ScopeMatches(filter, scope, scopeDisplay string) bool {
-    f := strings.TrimSpace(filter)
-    if f == "" {
-        return false
-    }
-    if ScopeIsChildOf(f, scope) {
-        return true
-    }
-    lower := strings.ToLower(f)
-    return strings.Contains(strings.ToLower(scopeDisplay), lower) ||
-        strings.Contains(strings.ToLower(scope), lower)
-}
-
-// ScopeIsChildOf reports whether child is equal to or a descendant of parent.
-// Case-insensitive, segment-boundary match.
-func ScopeIsChildOf(child, parent string) bool {
-    c := strings.ToLower(strings.TrimRight(child, "/"))
-    p := strings.ToLower(strings.TrimRight(parent, "/"))
-    return c == p || strings.HasPrefix(c, p+"/")
-}
+targets, err := resolve.Resolve(ctx, roles, resolve.Request{
+    Roles: roleFilter, Scopes: scopeFilter, ScheduleID: scheduleID,
+}, nil)
 ```
 
-`scopeOverride` in `wizard.go` and `autoAdvance` in `rolelist.go` both use this contract.
-`autoAdvance` resolution order (highest priority first):
-1. Exact `schedule_id` match (`role.EligibilityScheduleID == fav.ScheduleID`) — iterates `m.roles` (full list)
-2. Exact `eligibility_scope` match (`role.Scope == m.eligibilityScope`) — pre-filter before heuristics
-3. Scope child-of narrowing (`ScopeIsChildOf` / `ScopeMatches`) — narrows to `len(narrowed)==1`
-4. Single-MG-candidate trust — only when exactly `len(matches)==1` and all are MG-scoped with a sub GUID filter
-5. Fall through → manual role list (safe default for ambiguous cases)
+Role precedence in the TUI (highest first):
+1. Exact `schedule_id` match
+2. Exact role name at the recorded `eligibility_scope`
+3. Role name over all roles, exact first, then a substring of one name
 
-When adding new scope-matching logic, call `azure.ScopeMatches` — don't inline the logic again.
+A typed error (`NotExactError`, `NoMatchError`, `AmbiguousError`, `BelowSubscriptionError`)
+means no target. Show it. Never fall back to `role.Scope`.
+
+When adding new scope-matching logic, extend `internal/resolve` — don't inline it.
 
 ---
 

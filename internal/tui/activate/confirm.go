@@ -28,7 +28,7 @@ type ConfirmDoneMsg struct {
 // activationItem tracks one activation's state.
 type activationItem struct {
 	role        azure.Role
-	targetScope string // may differ from role.Scope for MG-scoped
+	targetScope string // may be below role.Scope
 	// effectiveScope is the scope Azure accepted, which differs from
 	// targetScope when an RG-scope request falls back to subscription scope.
 	effectiveScope string
@@ -166,9 +166,6 @@ func (m *Confirm) collectResults() []Result {
 	results := make([]Result, 0, len(m.items))
 	for _, it := range m.items {
 		scope := it.targetScope
-		if scope == "" {
-			scope = it.role.Scope
-		}
 		if it.effectiveScope != "" {
 			scope = it.effectiveScope
 		}
@@ -192,9 +189,6 @@ func (m Confirm) View() string {
 
 	for _, it := range m.items {
 		scope := azure.DefaultScopeDisplay(it.targetScope, "")
-		if scope == "" {
-			scope = azure.DefaultScopeDisplay(it.role.Scope, it.role.ScopeDisplay)
-		}
 
 		var statusStr string
 		switch it.status {

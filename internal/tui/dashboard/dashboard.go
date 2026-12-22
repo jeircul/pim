@@ -128,7 +128,7 @@ func (m Model) View() string {
 		if m.noticeErr {
 			style = lipgloss.NewStyle().Foreground(m.theme.Danger)
 		}
-		sb.WriteString(style.Render(m.notice) + "\n\n")
+		sb.WriteString(style.Width(m.width).Render(m.notice) + "\n\n")
 	}
 
 	if m.authErr != "" {

@@ -66,10 +66,9 @@ type Wizard struct {
 	confirm   Confirm
 
 	// accumulation across steps
-	selectedRoles     []azure.Role
-	scopeQueue        []azure.Role // MG-scoped roles still needing scope selection
+	treeRoles         []azure.Role // roles whose scope the user picks in the tree
+	scopeQueue        []azure.Role // treeRoles that still need a scope
 	items             []activationItem
-	scopeVisited      bool // whether the scope tree step was visited this run
 	lastMinutes       int
 	lastJustification string
 }
@@ -77,7 +76,7 @@ type Wizard struct {
 // New creates a Wizard. Call Init() to start.
 func New(theme styles.Theme, keys styles.KeyMap, deps Deps) Wizard {
 	w := Wizard{theme: theme, keys: keys, deps: deps}
-	w.roleList = NewRoleList(theme, keys, deps.LoadActive, deps.RoleFilter, deps.ScopeFilter, deps.LoadRoles, deps.EligibilityScope, deps.ScheduleID)
+	w.roleList = NewRoleList(theme, keys, deps.LoadActive, deps.RoleFilter, deps.ScopeFilter, deps.LoadRoles, deps.EligibilityScope, deps.ScheduleID, deps.AutoSubmit)
 	return w
 }
 
@@ -121,8 +120,15 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 		w = w.WithSize(msg.Width, msg.Height)
 
 	case RoleListDoneMsg:
-		w.selectedRoles = msg.Selected
-		return w.advanceFromRoles()
+		return w.advanceFromRoles(msg.Selected)
+
+	case RoleListResolvedMsg:
+		w.treeRoles = nil
+		w.items = nil
+		for _, t := range msg.Targets {
+			w.items = append(w.items, activationItem{role: t.Role, targetScope: t.Scope})
+		}
+		return w.startOptions()
 
 	case ScopeTreeDoneMsg:
 		for _, scope := range msg.Scopes {
@@ -208,26 +214,16 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 		return w, func() tea.Msg { return WizardCancelMsg{} }
 	case stepScopeTree:
 		w.step = stepRoleList
-		return w, w.roleList.Init()
+		return w, nil
 	case stepOptions:
-		if w.scopeVisited {
-			// Rebuild scope queue and items so the user can re-select scopes.
+		if len(w.treeRoles) > 0 {
 			w.items = nil
-			var treeRoles []azure.Role
-			for _, r := range w.selectedRoles {
-				switch r.ScopeKind() {
-				case azure.ScopeManagementGroup, azure.ScopeSubscription:
-					if w.scopeOverride(r) == "" {
-						treeRoles = append(treeRoles, r)
-					}
-				}
-			}
-			w.scopeQueue = treeRoles
+			w.scopeQueue = w.treeRoles
 			w.step = stepScopeTree
 			return w, w.scopeTree.Init()
 		}
 		w.step = stepRoleList
-		return w, w.roleList.Init()
+		return w, nil
 	case stepConfirm:
 		w.step = stepOptions
 		return w, w.options.Init()
@@ -304,79 +300,24 @@ func (w Wizard) View() string {
 	return sb.String()
 }
 
-// advanceFromRoles decides whether to show scope trees or skip straight to options.
-func (w Wizard) advanceFromRoles() (Wizard, tea.Cmd) {
-	// Partition into roles that need scope selection and those that don't.
-	// MG-scoped roles: show full MG tree so user can drill to sub/RG.
-	// Sub-scoped roles: show sub-rooted tree so user can optionally drill to RG.
-	// RG-scoped roles: already at leaf scope — go straight to options.
-	var treeRoles []azure.Role
-	for _, r := range w.selectedRoles {
-		switch r.ScopeKind() {
-		case azure.ScopeManagementGroup:
-			if w.scopeOverride(r) != "" {
-				w.items = append(w.items, activationItem{role: r, targetScope: w.scopeOverride(r)})
-			} else {
-				treeRoles = append(treeRoles, r)
-			}
-		case azure.ScopeSubscription:
-			if w.scopeOverride(r) != "" {
-				w.items = append(w.items, activationItem{role: r, targetScope: w.scopeOverride(r)})
-			} else {
-				treeRoles = append(treeRoles, r)
-			}
-		default:
-			w.items = append(w.items, activationItem{role: r})
+// advanceFromRoles shows a scope tree for each management group and subscription
+// role. Other roles are already at leaf scope, so they go to options.
+func (w Wizard) advanceFromRoles(selected []azure.Role) (Wizard, tea.Cmd) {
+	w.treeRoles = nil
+	w.items = nil
+	for _, r := range selected {
+		if hasScopeTree(r) {
+			w.treeRoles = append(w.treeRoles, r)
+			continue
 		}
+		w.items = append(w.items, activationItem{role: r, targetScope: r.Scope})
 	}
 
-	if len(treeRoles) > 0 {
-		w.scopeQueue = treeRoles
+	if len(w.treeRoles) > 0 {
+		w.scopeQueue = w.treeRoles
 		return w.startNextScopeTree()
 	}
 	return w.startOptions()
-}
-
-// scopeOverride returns the target scope to use when a --scope filter matches
-// the role's eligibility scope. Returns the filter value when it is a valid
-// ARM child path, or the role's own scope when the filter matches by display
-// name substring. For MG-scoped roles with a subscription/RG filter, the
-// filter is trusted only when this role is the sole MG-scoped selection —
-// the sole MG-scoped selection is trusted as the configured scope; Azure
-// rejects a wrong-MG activation with 400/403. Returns "" otherwise.
-func (w Wizard) scopeOverride(r azure.Role) string {
-	for _, s := range w.deps.ScopeFilter {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			continue
-		}
-		expanded, _ := azure.ExpandScopeFilter(s)
-		if azure.ScopeIsChildOf(expanded, r.Scope) {
-			return expanded
-		}
-		// MG-scoped role + subscription/RG filter: only trust when exactly one
-		// MG-scoped role is selected, ensuring async resolution or manual
-		// unambiguous pick — never blind-trust when multiple MG candidates exist.
-		if azure.IsManagementGroupScope(r.Scope) &&
-			(azure.IsSubscriptionScope(expanded) || azure.IsResourceGroupScope(expanded)) {
-			mgCount := 0
-			for _, sel := range w.selectedRoles {
-				if azure.IsManagementGroupScope(sel.Scope) {
-					mgCount++
-				}
-			}
-			if mgCount == 1 {
-				return expanded
-			}
-			return ""
-		}
-		lower := strings.ToLower(s)
-		if strings.Contains(strings.ToLower(r.ScopeDisplay), lower) ||
-			strings.Contains(strings.ToLower(r.Scope), lower) {
-			return r.Scope
-		}
-	}
-	return ""
 }
 
 func (w Wizard) startNextScopeTree() (Wizard, tea.Cmd) {
@@ -389,7 +330,6 @@ func (w Wizard) startNextScopeTree() (Wizard, tea.Cmd) {
 	w.scopeTree.width = w.width
 	w.scopeTree.height = w.height
 	w.step = stepScopeTree
-	w.scopeVisited = true
 	return w, w.scopeTree.Init()
 }
 

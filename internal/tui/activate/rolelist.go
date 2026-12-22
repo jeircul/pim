@@ -1,43 +1,60 @@
 package activate
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/jeircul/pim/internal/azure"
+	"github.com/jeircul/pim/internal/resolve"
 	"github.com/jeircul/pim/internal/tui/components"
 	"github.com/jeircul/pim/internal/tui/styles"
 )
 
-// RoleListDoneMsg is sent when the user confirms their role selection.
+// RoleListDoneMsg is sent when roles are selected and their scopes are still open.
 type RoleListDoneMsg struct {
 	Selected []azure.Role
 }
 
+// RoleListResolvedMsg is sent when the scope filters name every activation target.
+type RoleListResolvedMsg struct {
+	Targets []resolve.Target
+}
+
+// WizardFailedMsg is sent when an auto-submit run has filters that name no
+// target. The wizard shows the error and activates nothing.
+type WizardFailedMsg struct {
+	Err error
+}
+
 // RoleList is Step 1 of the activation wizard: filterable single-select role list.
 type RoleList struct {
-	theme        styles.Theme
-	keys         styles.KeyMap
-	spinner      components.Spinner
-	roles        []azure.Role    // full unfiltered list
-	visible      []int           // indices into roles matching filter
-	active       map[string]bool // role definition IDs that are currently active
-	filter       string
-	filtering    bool
-	cursor       int
-	loading      bool
-	err          error
-	width        int
-	height       int
-	loadFunc     func() ([]azure.Role, error)
-	loadActiveFn func() ([]azure.ActiveAssignment, error)
-	// roleFilter auto-advances when a single --role flag match is found
+	theme            styles.Theme
+	keys             styles.KeyMap
+	spinner          components.Spinner
+	roles            []azure.Role    // list before the "/" filter
+	visible          []int           // indices into roles matching filter
+	active           map[string]bool // activeKey of each active assignment
+	filter           string
+	filtering        bool
+	cursor           int
+	loading          bool
+	err              error
+	notice           error // why the filters did not select a target
+	width            int
+	height           int
+	loadFunc         func() ([]azure.Role, error)
+	loadActiveFn     func() ([]azure.ActiveAssignment, error)
 	roleFilter       []string
 	scopeFilter      []string
 	eligibilityScope string
 	scheduleID       string
+	autoSubmit       bool
 }
 
 // NewRoleList creates a RoleList model.
@@ -50,6 +67,7 @@ func NewRoleList(
 	loadFunc func() ([]azure.Role, error),
 	eligibilityScope string,
 	scheduleID string,
+	autoSubmit bool,
 ) RoleList {
 	return RoleList{
 		theme:            theme,
@@ -63,6 +81,7 @@ func NewRoleList(
 		scopeFilter:      scopeFilter,
 		eligibilityScope: eligibilityScope,
 		scheduleID:       scheduleID,
+		autoSubmit:       autoSubmit,
 	}
 }
 
@@ -113,17 +132,17 @@ func (m RoleList) Update(msg tea.Msg) (RoleList, tea.Cmd) {
 		m.err = msg.err
 		m.roles = msg.roles
 		for _, a := range msg.active {
-			m.active[a.RoleDefinitionID] = true
+			m.active[activeKey(a.RoleDefinitionID, a.Scope)] = true
 		}
 		m.applyFilter()
-		// Auto-advance: if --role flag matches exactly one visible role, select it.
-		if cmd := m.autoAdvance(); cmd != nil {
-			return m, cmd
+		if m.err != nil {
+			return m, nil
 		}
-		return m, nil
+		cmd := m.autoAdvance()
+		return m, cmd
 
 	case tea.KeyPressMsg:
-		if m.loading {
+		if m.loading || m.err != nil {
 			break
 		}
 		if m.filtering {
@@ -149,9 +168,8 @@ func (m RoleList) Update(msg tea.Msg) (RoleList, tea.Cmd) {
 			}
 		case key.Matches(msg, m.keys.Enter), msg.String() == "right", msg.String() == "l":
 			if len(m.visible) > 0 {
-				ri := m.visible[m.cursor]
-				r := m.roles[ri]
-				return m, func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{r}} }
+				cmd := m.pick(m.roles[m.visible[m.cursor]])
+				return m, cmd
 			}
 		}
 
@@ -203,88 +221,136 @@ func (m *RoleList) applyFilter() {
 	}
 }
 
-// autoAdvance returns a cmd that immediately selects a role when exactly one
-// --role flag match is found in the visible list, skipping manual selection.
+// autoAdvance skips the manual pick when the filters are enough. With scope
+// filters it resolves them to targets. Without, it selects a single role and
+// leaves the scope to the user.
 func (m *RoleList) autoAdvance() tea.Cmd {
-	if m.scheduleID != "" {
-		for _, r := range m.roles {
-			if strings.EqualFold(r.EligibilityScheduleID, m.scheduleID) {
-				role := r
-				return func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{role}} }
-			}
-		}
+	if len(m.scopeFilter) == 0 {
+		return m.autoSelect()
 	}
-	if len(m.roleFilter) == 0 {
+	targets, err := m.resolveFilters()
+	if err == nil {
+		return resolvedCmd(targets)
+	}
+	if m.autoSubmit {
+		m.err = err
+		return func() tea.Msg { return WizardFailedMsg{Err: err} }
+	}
+	var roleRequired *resolve.RoleRequiredError
+	if !errors.As(err, &roleRequired) {
+		m.notice = err
+	}
+	m.narrow()
+	return nil
+}
+
+// autoSelect selects the role with the schedule ID, else the only role with an
+// exact --role name. A resource group role has no scope step, so an auto-submit
+// run leaves it to a manual pick.
+func (m *RoleList) autoSelect() tea.Cmd {
+	matches := slices.DeleteFunc(slices.Clone(m.roles), func(r azure.Role) bool { return !m.hasSchedule(r) })
+	if len(matches) == 0 {
+		matches = slices.DeleteFunc(slices.Clone(m.roles), func(r azure.Role) bool { return !m.hasRoleName(r) })
+	}
+	if len(matches) != 1 {
 		return nil
 	}
-	var matches []azure.Role
-	for _, ri := range m.visible {
-		r := m.roles[ri]
-		for _, f := range m.roleFilter {
-			if strings.EqualFold(r.RoleName, f) {
-				matches = append(matches, r)
-				break
-			}
-		}
+	if m.autoSubmit && !hasScopeTree(matches[0]) {
+		return nil
 	}
-	if len(matches) == 1 {
-		r := matches[0]
-		return func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{r}} }
+	return selectedCmd(matches[0])
+}
+
+// pick handles a manual selection. Scope filters must name a scope that r
+// covers. A partial or blank name leaves the scope to the user.
+func (m *RoleList) pick(r azure.Role) tea.Cmd {
+	if len(m.scopeFilter) == 0 {
+		return selectedCmd(r)
 	}
-	if len(matches) > 1 && len(m.scopeFilter) > 0 {
-		if m.eligibilityScope != "" {
-			var byEligibility []azure.Role
-			for _, r := range matches {
-				if strings.EqualFold(r.Scope, m.eligibilityScope) {
-					byEligibility = append(byEligibility, r)
-				}
-			}
-			if len(byEligibility) == 1 {
-				r := byEligibility[0]
-				return func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{r}} }
-			}
-		}
-		var narrowed []azure.Role
-		for _, r := range matches {
-			for _, sf := range m.scopeFilter {
-				expanded, _ := azure.ExpandScopeFilter(sf)
-				if azure.ScopeMatches(sf, r.Scope, r.ScopeDisplay) || azure.ScopeIsChildOf(expanded, r.Scope) {
-					narrowed = append(narrowed, r)
-					break
-				}
-			}
-		}
-		if len(narrowed) == 1 {
-			r := narrowed[0]
-			return func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{r}} }
-		}
-		guid := ""
-		for _, sf := range m.scopeFilter {
-			if g := azure.BareSubscriptionGUID(sf); g != "" {
-				guid = g
-				break
-			}
-		}
-		if guid != "" {
-			mgCount := 0
-			var mgMatch azure.Role
-			for _, r := range matches {
-				if azure.IsManagementGroupScope(r.Scope) {
-					mgCount++
-					mgMatch = r
-				}
-			}
-			if mgCount == 1 {
-				// Exactly one MG-scoped candidate: trust the configured scope.
-				// Azure rejects a wrong-MG activation with 400/403.
-				return func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{mgMatch}} }
-			}
-			// Multiple MG-scoped candidates: cannot determine which MG owns
-			// the configured subscription without an API call. Fall through to
-			// the role list so the user can pick manually.
-		}
+	targets, err := m.resolveRole(r)
+	if err == nil {
+		return resolvedCmd(targets)
 	}
+	if !m.autoSubmit && namesNoScope(err) {
+		return selectedCmd(r)
+	}
+	m.notice = err
 	return nil
+}
+
+// resolveFilters resolves all filters. It tries the roles at the recorded
+// eligibility scope first, because that scope tells management groups apart.
+func (m *RoleList) resolveFilters() ([]resolve.Target, error) {
+	req := resolve.Request{Roles: m.roleFilter, Scopes: m.scopeFilter, ScheduleID: m.scheduleID}
+	if m.eligibilityScope != "" {
+		recorded := slices.DeleteFunc(slices.Clone(m.roles), func(r azure.Role) bool {
+			return !m.hasSchedule(r) && (!strings.EqualFold(r.Scope, m.eligibilityScope) || !m.hasRoleName(r))
+		})
+		if targets, err := resolve.Resolve(context.Background(), recorded, req, nil); err == nil {
+			return targets, nil
+		}
+	}
+	return resolve.Resolve(context.Background(), m.roles, req, nil)
+}
+
+func (m *RoleList) resolveRole(r azure.Role) ([]resolve.Target, error) {
+	req := resolve.Request{Roles: []string{r.RoleName}, Scopes: m.scopeFilter}
+	return resolve.Resolve(context.Background(), []azure.Role{r}, req, nil)
+}
+
+// narrow keeps the roles that partly match --role and that a manual pick can
+// take further. It keeps all roles when none do.
+func (m *RoleList) narrow() {
+	kept := slices.DeleteFunc(slices.Clone(m.roles), func(r azure.Role) bool {
+		if len(m.roleFilter) > 0 && !slices.ContainsFunc(m.roleFilter, func(f string) bool {
+			return strings.Contains(strings.ToLower(r.RoleName), strings.ToLower(strings.TrimSpace(f)))
+		}) {
+			return true
+		}
+		_, err := m.resolveRole(r)
+		return err != nil && !namesNoScope(err)
+	})
+	if len(kept) == 0 {
+		return
+	}
+	m.roles = kept
+	m.applyFilter()
+}
+
+func (m *RoleList) hasSchedule(r azure.Role) bool {
+	return m.scheduleID != "" && strings.EqualFold(r.EligibilityScheduleID, m.scheduleID)
+}
+
+func (m *RoleList) hasRoleName(r azure.Role) bool {
+	return slices.ContainsFunc(m.roleFilter, func(f string) bool { return strings.EqualFold(r.RoleName, f) })
+}
+
+// namesNoScope reports whether err means that a scope filter was partial or blank.
+func namesNoScope(err error) bool {
+	var notExact *resolve.NotExactError
+	var required *resolve.ScopeRequiredError
+	return errors.As(err, &notExact) || errors.As(err, &required)
+}
+
+// hasScopeTree reports whether the user can pick a scope below r. Other roles
+// are already at leaf scope.
+func hasScopeTree(r azure.Role) bool {
+	kind := r.ScopeKind()
+	return kind == azure.ScopeManagementGroup || kind == azure.ScopeSubscription
+}
+
+func selectedCmd(r azure.Role) tea.Cmd {
+	return func() tea.Msg { return RoleListDoneMsg{Selected: []azure.Role{r}} }
+}
+
+func resolvedCmd(targets []resolve.Target) tea.Cmd {
+	return func() tea.Msg { return RoleListResolvedMsg{Targets: targets} }
+}
+
+// activeKey joins the role GUID and the scope, because Azure prefixes role
+// definition IDs with a scope.
+func activeKey(roleDefinitionID, scope string) string {
+	return strings.ToLower(path.Base(roleDefinitionID) + "|" + strings.TrimRight(scope, "/"))
 }
 
 // Editing reports whether the filter text field is active.
@@ -299,11 +365,15 @@ func (m RoleList) View() string {
 		return sb.String()
 	}
 	if m.err != nil {
-		sb.WriteString(m.theme.Subtle.Render("error: "+m.err.Error()) + "\n")
+		sb.WriteString(m.theme.Subtle.Width(m.width).Render("error: "+m.err.Error()) + "\n")
 		return sb.String()
 	}
 
 	sb.WriteString(m.theme.Title.Render("Select role to activate:") + "\n")
+
+	if m.notice != nil {
+		sb.WriteString(m.theme.DangerText.Width(m.width).Render(m.notice.Error()) + "\n\n")
+	}
 
 	// Filter bar
 	if m.filtering {
@@ -318,7 +388,7 @@ func (m RoleList) View() string {
 		r := m.roles[ri]
 		scope := azure.DefaultScopeDisplay(r.Scope, r.ScopeDisplay)
 		line := fmt.Sprintf("  %-40s %s", r.RoleName, m.theme.Subtle.Render(scope))
-		if m.active[r.RoleDefinitionID] {
+		if m.active[activeKey(r.RoleDefinitionID, r.Scope)] {
 			line += " " + m.theme.Subtle.Render("(active)")
 		}
 		if pos == m.cursor {

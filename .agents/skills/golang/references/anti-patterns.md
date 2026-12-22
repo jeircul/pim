@@ -362,5 +362,5 @@ if len(matches) > 1 {
 ```
 
 `GetEligibleRoles` returns roles sorted by `(Scope, RoleName)` (`roles.go`).
-This sort is **load-bearing for `autoAdvance` determinism** — do not remove it.
-When adding selection logic that depends on order, assert the sort is in place.
+The TUI role list shows this order — do not remove it. Never select a role by its
+position: call `internal/resolve`, which returns an error for an ambiguous match.

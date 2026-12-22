@@ -16,7 +16,7 @@ Terminal-based Azure Privileged Identity Management role activation. Bubble Tea 
 internal/app/        CLI flag parsing, app composition, ctx setup
 internal/azure/      PIM REST client (client/roles/activation/discovery), errors, scopes, duration
 internal/state/      TOML config + state with mutex-guarded Store
-internal/resolve/    role + scope filters to activation targets (pure, used by headless)
+internal/resolve/    role + scope filters to activation targets (pure, used by headless and the TUI)
 internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go)
 internal/completion/ shell completion script generators (bash/zsh/fish)
 internal/tui/        Bubble Tea screens
@@ -69,7 +69,7 @@ Two release tiers, both require a clean `task fmt && task test` pass.
 irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 
 # Latest pre-release (dev)
-irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex -Dev
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1))) -Dev
 ```
 
 ### Rules
@@ -95,7 +95,7 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - RG-scope activation returns 403 (chicken-and-egg). The client falls back to subscription scope automatically. The fallback **widens** the granted scope, so `ScheduleResponse.EffectiveScope` carries the scope Azure actually accepted. Callers must report and record that, never the requested scope.
 - `roleAssignmentSchedules` GET at RG scope returns 400 or 500 when the caller lacks read access. Both are treated as "not active".
 - `GetEligibleRoles` and `GetActiveAssignments` paginate via `nextLink`.
-- `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. `autoAdvance` depends on this order to pick the same role every run. Never remove the sort.
+- `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. The TUI role list shows this order. Never remove the sort.
 - `PendingRoleAssignmentRequest` (HTTP 400) is treated as success at all scopes — the role is already activating.
 - **MG/subscription ARM paths are flat (hard constraint).** `/providers/Microsoft.Management/managementGroups/{id}` and `/subscriptions/{guid}` are structurally unrelated strings — `ScopeIsChildOf` cannot cross this boundary. A subscription is semantically a child of an MG but never a string-path child. Never infer MG→subscription parentage from scope strings alone.
 - **`$getAllChildren=true` is headless-only.** Per-node timeout is 45 s (`mgNodeTimeoutDefault` in `discovery.go`, override with `PIM_MG_NODE_TIMEOUT`). On enterprise tenants deep MG trees can still stall — nodes run concurrently under a shared semaphore so the budget doesn't multiply linearly, but a genuinely slow subtree can still exceed it. Never call `ListAllSubscriptionsUnderMG` synchronously in an interactive path (TUI render, dashboard shortcut, favorite activation). Favorites carry pre-resolved `scope` + `schedule_id` instead.
@@ -103,30 +103,30 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 
 Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
 
-## Scope and role matching (headless)
+## Scope and role matching
 
-- `internal/resolve` is the only resolver for headless activation. **The target scope is always the scope the user named**, never the scope of the eligibility that covers it. `TestResolveTopologies` checks this.
+- `internal/resolve` is the only resolver for activation, in headless mode and in the TUI. **The target scope is always the scope the user named**, never the scope of the eligibility that covers it. `TestResolveTopologies` checks this.
 - `--role`: exact-first, substring-fallback over distinct role names. Several distinct substring hits return `AmbiguousError`.
 - Activate requires `--scope`. It names a scope by ARM path, subscription GUID, the ID of an eligible MG, or the exact display name of an eligibility. A substring returns `NotExactError` with candidates. A token that names several scopes returns `AmbiguousError`.
 - A `--scope` or `--role` filter that yields no target returns an error and no targets. No role filter returns `RoleRequiredError`, unless `ScheduleID` matches.
-- Coverage: the narrowest ARM ancestor wins. Else a single MG eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several MG eligibilities use `ListAllSubscriptionsUnderMG`. An RG or resource that only an MG eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the client would retry at the subscription.
+- Coverage: the narrowest ARM ancestor wins. Else a single MG eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several MG eligibilities use `ListAllSubscriptionsUnderMG` in headless mode. The TUI passes a nil lookup and gets `AmbiguousError`. An RG or resource that only an MG eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the client would retry at the subscription.
 - Deactivate `--scope`: assignments at or under the ARM path win. Else `resolve.Select` runs once over all display names, exact-first with substring fallback. A blank filter, or a path with no subscription or MG ID, matches nothing.
 
 ## Favorites behaviour
 
 - `Favorite.Complete()` returns true when `role`, `scope`, `duration`, and `justification` are all non-empty. All four are editable in the favorites screen; any field missing from the editor makes every TUI-created favorite permanently incomplete.
-- Dashboard 1–9 shortcut: if `Complete()` → `startWizard` with `AutoSubmit=true` and `favoritePending=true`; activation result shown as dashboard notice, TUI stays open. If not `Complete()` → error notice, no activation.
+- Dashboard 1–9 shortcut: if `Complete()` → `startWizard` with `AutoSubmit=true` and `favoritePending=true`; activation result shown as dashboard notice, TUI stays open. A resolver error (`WizardFailedMsg`) also returns to the dashboard as a notice. If not `Complete()` → error notice, no activation.
 - `favoritePending` on `AppModel` distinguishes favorite-triggered activations (return to dashboard) from manual wizard activations (quit with summary).
 - Favorites screen `ActivateMsg` always opens the wizard (incomplete favorites stop at the missing step).
-- **Role selection precedence in `autoAdvance`** (`rolelist.go`):
-  1. Exact `schedule_id` match — iterates full role list, bypasses all heuristics
-  2. Exact `eligibility_scope` match — pre-filters by MG ARM path before narrowing
-  3. Scope child-of narrowing (`ScopeIsChildOf` / `ScopeMatches`) — narrows to single match
-  4. Single-MG-candidate trust — only when exactly one MG-scoped match and a bare sub GUID filter
-  5. Fall through → manual role list (safe default for ambiguous cases)
+- **`autoAdvance`** (`rolelist.go`) with scope filters calls `resolve.Resolve`. Precedence for the role: exact `schedule_id`, then roles with the exact name at `eligibility_scope`, then all roles.
+  - Targets → `RoleListResolvedMsg` → options or confirm.
+  - Typed error with `AutoSubmit` → error state and `WizardFailedMsg`. Nothing activates, and Enter is inert.
+  - Typed error without `AutoSubmit` → notice line, and the list keeps the roles a manual pick can take further. A manual pick resolves that role alone. A partial or blank `--scope` then opens the scope tree with nothing selected.
+- `autoAdvance` without scope filters selects a single role. A subscription or MG role opens the scope tree; an RG or resource role goes to options. With `AutoSubmit` it does not select an RG role, because no step would name the scope.
+- A favorite or recent entry's `role` and `scope` replace `--role` and `--scope` (`wizardDeps` in `app.go`).
 - `RecentActivation.EligibilityScope` stores the ARM eligibility path at activation time. Re-activation from the Recent screen uses it, after `ScheduleID`, only to pick the role. The target is always the recorded `Scope`.
 - `pim search --output toml` generates paste-ready `[[favorites]]` blocks with `scope`, `eligibility_scope` (MG-inherited roles only), and `schedule_id` pre-filled. Users fill in `duration`, `justification`, and `key` only. Never write `schedule_id` or `eligibility_scope` by hand.
-- `Favorite.ScheduleID` is the `EligibilityScheduleID` from the Azure PIM API — the globally-unique key used by `ActivateRole` in `linkedRoleEligibilityScheduleID`. When set, `autoAdvance` selects the matching role by exact ID, bypassing all name/scope heuristics. Falls through to `eligibility_scope` + heuristics when empty (hand-written or pre-`schedule_id` favorites).
+- `Favorite.ScheduleID` is the `EligibilityScheduleID` from the Azure PIM API — the globally-unique key used by `ActivateRole` in `linkedRoleEligibilityScheduleID`. When it matches, it selects the role and overrides the name. When it is empty or matches nothing, `eligibility_scope` and the role name pick the role.
 - `scope` and `schedule_id` are always both required even when they reference the same subscription: `scope` is the PUT URL target; `schedule_id` identifies the eligibility schedule in the request body.
 
 ## pim search
