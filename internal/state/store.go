@@ -72,13 +72,13 @@ type Preferences struct {
 	DefaultDuration string `toml:"default_duration"`
 }
 
-// Config is the hand-editable config file (~/.config/pim/config.toml).
+// Config is the hand-editable config.toml in the config directory.
 type Config struct {
 	Preferences Preferences `toml:"preferences"`
 	Favorites   []Favorite  `toml:"favorites"`
 }
 
-// State is auto-managed runtime state (~/.config/pim/state.toml).
+// State is the auto-managed runtime state, state.toml in the config directory.
 type State struct {
 	Version              int                `toml:"version"`
 	RecentJustifications []string           `toml:"recent_justifications"`
