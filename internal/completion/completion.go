@@ -183,7 +183,7 @@ complete -c pim -n "__fish_seen_subcommand_from activate a" \
 complete -c pim -n "__fish_seen_subcommand_from activate a" \
     -l scope         -d "scope (repeatable)"
 complete -c pim -n "__fish_seen_subcommand_from activate a" \
-    -l time -s t     -d "activation duration" \
+    -l time -s t -x  -d "activation duration" \
     -a "30m 1h 2h 4h 8h"
 complete -c pim -n "__fish_seen_subcommand_from activate a" \
     -l justification -s j -d "justification text"
@@ -212,14 +212,14 @@ complete -c pim -n "__fish_seen_subcommand_from deactivate deact off d" \
 complete -c pim -n "__fish_seen_subcommand_from status st s" \
     -l headless      -d "non-TUI mode"
 complete -c pim -n "__fish_seen_subcommand_from status st s" \
-    -l output -s o   -d "output format" \
+    -l output -s o -x -d "output format" \
     -a "table json"
 complete -c pim -n "__fish_seen_subcommand_from status st s" \
     -l config-dir    -d "override config directory"
 
 # search flags
 complete -c pim -n "__fish_seen_subcommand_from search" \
-    -l output -s o   -d "output format" \
+    -l output -s o -x -d "output format" \
     -a "table json toml"
 complete -c pim -n "__fish_seen_subcommand_from search" \
     -l mg            -d "limit to management group (exact name or substring)"
