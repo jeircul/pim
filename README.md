@@ -82,7 +82,7 @@ pim activate --role Reader --scope 00000000-0000-0000-0000-000000000000
 # Auto-submit with no TUI interaction
 pim activate \
   --role Reader \
-  --scope my-subscription \
+  --scope 00000000-0000-0000-0000-000000000000 \
   --time 1h \
   --justification "Investigating alert" \
   --yes
@@ -93,12 +93,11 @@ Use the subscription GUID from `pim search` as `--scope` for headless activation
 ### 🤖 Headless mode (scripting / CI)
 
 ```sh
-# Activate — only --role is required; --time defaults to 1h
-# --scope matches ARM path first, then display-name substring
-# Bare GUIDs expand to /subscriptions/<guid>; bare non-GUID tokens expand to MG ARM paths
+# Activate — --role and --scope are required; --time defaults to 1h
+# --scope takes an ARM path, a subscription GUID, or the exact name of an eligible scope
 pim activate --headless \
   --role Reader \
-  --scope my-subscription \
+  --scope 00000000-0000-0000-0000-000000000000 \
   --time 1h \
   --justification "Deploy pipeline"
 
@@ -129,15 +128,26 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 
 ### 🔍 Matching policy for `--role` and `--scope`
 
-Applies to both flag acceleration (TUI) and headless mode.
+**`--role`**: an exact name wins. If no name is exact, a substring that matches one role name works. A substring that matches several role names is an error that lists them. In `pim activate --headless`, each `--role` must cover at least one of the named scopes, or nothing activates.
 
-Both flags resolve in two passes:
+**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope your eligibility sits at. One exception: if Azure refuses a resource group, or a resource in one, with a 403, pim retries at its subscription and prints a note. Each `--scope` must be one of:
 
-1. **Exact match** wins. `--scope my-rg` matches `my-rg` even if `my-rg-dev` also exists.
-2. **Substring fallback** if no exact match. `--scope prod` matches `my-prod-subscription` when it's the only match.
-3. **Ambiguity errors out.** If multiple values match by substring with no exact match, the command exits non-zero and lists the candidates instead of silently picking one.
+| Value | Named scope |
+|---|---|
+| ARM path (`/subscriptions/...`) | that path |
+| Subscription GUID | `/subscriptions/<guid>` |
+| ID of a management group you are eligible at | that management group |
+| Exact display name of a scope you are eligible at | that scope |
 
-ARM scope paths (`/subscriptions/...`) take precedence over display-name matching. Bare subscription GUIDs (e.g. `00000000-0000-0000-0000-000000000000`) are automatically expanded to `/subscriptions/<guid>`; bare non-GUID tokens are expanded to the matching MG ARM path.
+- A partial name never activates. The command exits `1` and lists the exact candidates.
+- A name shared by several scopes is an error. Use the ARM path.
+- One `--scope` that matches nothing fails the whole command, and nothing activates.
+- A resource group or resource needs an eligibility at its subscription or below. If only a management group eligibility could cover it, the command fails and names the subscription to use instead.
+- A subscription that you reach through a management group has no name match. Get its GUID from `pim search`.
+
+**`--scope` in `pim deactivate --headless`**: a subscription GUID or an ARM path matches active assignments at or under that path. A management group ID or path matches only assignments at that management group, not at the subscriptions in it. A path that names no subscription or management group, such as `/subscriptions`, matches nothing. Otherwise pim matches display names, by the same rule as `--role`.
+
+**`--scope` in the TUI**: a display-name substring still pre-filters the wizard. Check the scope on the confirm step. `--yes` submits without waiting there, so pass a subscription GUID with it. In the TUI, a resource group path can still activate at its subscription.
 
 ## 🐚 Shell completions
 

@@ -16,6 +16,7 @@ Terminal-based Azure Privileged Identity Management role activation. Bubble Tea 
 internal/app/        CLI flag parsing, app composition, ctx setup
 internal/azure/      PIM REST client (client/roles/activation/discovery), errors, scopes, duration
 internal/state/      TOML config + state with mutex-guarded Store
+internal/resolve/    role + scope filters to activation targets (pure, used by headless)
 internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go)
 internal/completion/ shell completion script generators (bash/zsh/fish)
 internal/tui/        Bubble Tea screens
@@ -104,10 +105,12 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
 
 ## Scope and role matching (headless)
 
-- `--role` and `--scope` use exact-first, substring-fallback matching.
-- Multiple substring matches with no exact match returns an ambiguity error.
-- ARM scope paths take precedence over display-name matching.
-- Bare subscription GUIDs expand to `/subscriptions/<guid>`; bare non-GUID tokens expand to the matching MG ARM path.
+- `internal/resolve` is the only resolver for headless activation. **The target scope is always the scope the user named**, never the scope of the eligibility that covers it. `TestResolveTopologies` checks this.
+- `--role`: exact-first, substring-fallback over distinct role names. Several distinct substring hits return `AmbiguousError`.
+- Activate requires `--scope`. It names a scope by ARM path, subscription GUID, the ID of an eligible MG, or the exact display name of an eligibility. A substring returns `NotExactError` with candidates. A token that names several scopes returns `AmbiguousError`.
+- A `--scope` or `--role` filter that yields no target returns an error and no targets. No role filter returns `RoleRequiredError`, unless `ScheduleID` matches.
+- Coverage: the narrowest ARM ancestor wins. Else a single MG eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several MG eligibilities use `ListAllSubscriptionsUnderMG`. An RG or resource that only an MG eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the client would retry at the subscription.
+- Deactivate `--scope`: assignments at or under the ARM path win. Else `resolve.Select` runs once over all display names, exact-first with substring fallback. A blank filter, or a path with no subscription or MG ID, matches nothing.
 
 ## Favorites behaviour
 

@@ -1,121 +1,18 @@
 package headless
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/jeircul/pim/internal/azure"
 )
 
-func TestFilterRoles(t *testing.T) {
-	roles := []azure.Role{
-		{RoleName: "Contributor", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-		{RoleName: "Reader", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-		{RoleName: "Owner", Scope: "/subscriptions/bbb", ScopeDisplay: "My-Sub-B"},
-	}
-
-	tests := []struct {
-		name         string
-		roleFilters  []string
-		scopeFilters []string
-		wantLen      int
-		wantErr      bool
-	}{
-		{"no scope filter activates at eligibility scope", []string{"Reader"}, nil, 1, false},
-		{"role+scope ARM path match", []string{"Reader"}, []string{"/subscriptions/aaa"}, 1, false},
-		{"case-insensitive role", []string{"reader"}, []string{"/subscriptions/aaa"}, 1, false},
-		{"substring role match", []string{"ontrib"}, []string{"/subscriptions/aaa"}, 1, false},
-		{"no role match", []string{"NonExistent"}, []string{"/subscriptions/aaa"}, 0, false},
-		{"scope not under eligibility scope is rejected", []string{"Reader"}, []string{"/subscriptions/bbb"}, 0, false},
-		{"multiple scopes: only valid child included", []string{"Reader"}, []string{"/subscriptions/aaa", "/subscriptions/bbb"}, 1, false},
-		{"multiple roles: only scope-matching role included", []string{"Reader", "Owner"}, []string{"/subscriptions/aaa"}, 1, false},
-		{"child scope of eligibility is accepted", []string{"Contributor"}, []string{"/subscriptions/aaa/resourceGroups/rg1"}, 1, false},
-		{"display name match uses eligibility scope", []string{"Owner"}, []string{"My-Sub-B"}, 1, false},
-		{"display name substring match", []string{"Owner"}, []string{"sub-b"}, 1, false},
-		{"display name no match", []string{"Owner"}, []string{"sub-a"}, 0, false},
-		{"exact role match does not match partial name", []string{"Reader"}, nil, 1, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := filterRoles(context.Background(), &mockClient{}, roles, tc.roleFilters, tc.scopeFilters)
-			if tc.wantErr {
-				if err == nil {
-					t.Errorf("filterRoles() want error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Errorf("filterRoles() unexpected error: %v", err)
-				return
-			}
-			if len(got) != tc.wantLen {
-				t.Errorf("filterRoles() len = %d, want %d", len(got), tc.wantLen)
-			}
-		})
-	}
-}
-
-func TestFilterRolesAmbiguous(t *testing.T) {
-	roles := []azure.Role{
-		{RoleName: "User Access Administrator", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-		{RoleName: "Administrator (Privileged)", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-	}
-
-	_, err := filterRoles(context.Background(), &mockClient{}, roles, []string{"admin"}, nil)
-	if err == nil {
-		t.Fatal("expected ambiguity error for 'admin' matching multiple roles, got nil")
-	}
-}
-
-func TestFilterRolesSingleSubstringAccepted(t *testing.T) {
-	roles := []azure.Role{
-		{RoleName: "Contributor", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-		{RoleName: "Reader", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-	}
-
-	got, err := filterRoles(context.Background(), &mockClient{}, roles, []string{"ontrib"}, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 1 {
-		t.Errorf("expected 1 result, got %d", len(got))
-	}
-}
-
-func TestFilterRolesExactNotSubstring(t *testing.T) {
-	roles := []azure.Role{
-		{RoleName: "Reader", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-		{RoleName: "Reader (privileged)", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
-	}
-
-	got, err := filterRoles(context.Background(), &mockClient{}, roles, []string{"Reader"}, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(got) != 1 || got[0].role.RoleName != "Reader" {
-		t.Errorf("exact match 'Reader' should only match 'Reader', got %d results", len(got))
-	}
-}
-
-func TestFilterScopeAmbiguous(t *testing.T) {
-	roles := []azure.Role{
-		{RoleName: "Owner", Scope: "/subscriptions/aaa", ScopeDisplay: "prod-east"},
-		{RoleName: "Owner", Scope: "/subscriptions/bbb", ScopeDisplay: "prod-west"},
-	}
-
-	_, err := filterRoles(context.Background(), &mockClient{}, roles, []string{"Owner"}, []string{"prod"})
-	if err == nil {
-		t.Fatal("expected ambiguity error for 'prod' matching 'prod-east' and 'prod-west', got nil")
-	}
-}
-
 func TestFilterAssignments(t *testing.T) {
 	assignments := []azure.ActiveAssignment{
 		{RoleName: "Contributor", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
 		{RoleName: "Reader", Scope: "/subscriptions/bbb", ScopeDisplay: "My-Sub-B"},
 		{RoleName: "Owner", Scope: "/subscriptions/aaa/resourceGroups/rg1", ScopeDisplay: "rg1"},
+		{RoleName: "Contributor", Scope: testMGScope, ScopeDisplay: "My/Group"},
 	}
 
 	tests := []struct {
@@ -125,13 +22,25 @@ func TestFilterAssignments(t *testing.T) {
 		wantLen      int
 		wantErr      bool
 	}{
-		{"no filters returns all", nil, nil, 3, false},
+		{"no filters returns all", nil, nil, 4, false},
 		{"role filter", []string{"Reader"}, nil, 1, false},
 		{"scope ARM path filter", nil, []string{"/subscriptions/aaa"}, 2, false},
 		{"role+scope", []string{"Owner"}, []string{"/subscriptions/aaa"}, 1, false},
 		{"no match", []string{"NonExistent"}, nil, 0, false},
 		{"display name match", nil, []string{"My-Sub-B"}, 1, false},
 		{"display name substring match", nil, []string{"sub-a"}, 1, false},
+		{"display name substring with two hits is ambiguous", nil, []string{"my-sub"}, 0, true},
+		{"exact display on another role blocks the substring", []string{"Reader"}, []string{"rg1"}, 0, false},
+		{"ARM match wins over a display substring", nil, []string{"/subscriptions/bbb/"}, 1, false},
+		{"blank scope matches nothing", nil, []string{""}, 0, false},
+		{"slash scope matches nothing", nil, []string{"/"}, 0, false},
+		{"subscriptions collection matches nothing", nil, []string{"/subscriptions"}, 0, false},
+		{"subscriptions collection with slash matches nothing", nil, []string{"/subscriptions/"}, 0, false},
+		{"providers collection matches nothing", nil, []string{"/providers"}, 0, false},
+		{"management group collection matches nothing", nil, []string{"/providers/Microsoft.Management/managementGroups"}, 0, false},
+		{"management group path matches its own assignment", nil, []string{testMGScope}, 1, false},
+		{"display name with a slash", nil, []string{"My/Group"}, 1, false},
+		{"blank role matches nothing", []string{" "}, []string{"/subscriptions/bbb"}, 0, false},
 	}
 
 	for _, tc := range tests {
