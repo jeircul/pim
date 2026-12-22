@@ -324,9 +324,9 @@ func (m Model) View() string {
 				it.assignment.RoleName, scope, stateStr))
 		}
 		sb.WriteString("\n")
-		hints := []key.Binding{m.keys.Enter, m.keys.Back}
+		hints := []key.Binding{m.keys.Back}
 		sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
-			"enter confirm  ← back  q cancel"))
+			"enter confirm  q cancel"))
 	}
 
 	return sb.String()

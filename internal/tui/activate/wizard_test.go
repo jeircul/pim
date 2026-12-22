@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -557,5 +558,60 @@ func TestWithThemeReachesEveryStep(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestStatusBarHintsNameTheKeysThatWork(t *testing.T) {
+	enter, esc, q := tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyEscape}, tea.KeyPressMsg{Code: 'q', Text: "q"}
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	bar := func(w Wizard) string {
+		lines := strings.Split(strings.TrimSpace(ansi.ReplaceAllString(w.View(), "")), "\n")
+		return lines[len(lines)-1]
+	}
+	check := func(w Wizard, want, wrong []string) {
+		t.Helper()
+		for _, hint := range want {
+			if !strings.Contains(bar(w), hint) {
+				t.Errorf("step %d: bar %q does not contain %q", w.step, bar(w), hint)
+			}
+		}
+		for _, hint := range wrong {
+			if strings.Contains(bar(w), hint) {
+				t.Errorf("step %d: bar %q contains %q", w.step, bar(w), hint)
+			}
+		}
+	}
+
+	run := startWizard(t, Deps{Justific: "test"}, eligible("Reader", mgA, "My Mgmt Group"))
+	check(run.Wizard, []string{"enter select", "esc back"}, []string{"q quit"})
+	if _, cmd := run.Update(q); cmd == nil {
+		t.Error("q on the role list does nothing, want WizardCancelMsg")
+	} else if _, ok := cmd().(WizardCancelMsg); !ok {
+		t.Error("q on the role list does not go back")
+	}
+
+	run.send(enter)
+	check(run.Wizard, []string{"space toggle", "enter confirm", "esc back"}, []string{"→ confirm", "enter select"})
+	run.send(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	run.send(enter)
+	if run.step != stepOptions {
+		t.Fatalf("step = %d after enter on the scope tree, want the options", run.step)
+	}
+
+	check(run.Wizard, []string{"enter next", "esc back"}, []string{"q quit"})
+	run.send(enter)
+	run.send(enter)
+	if run.step != stepConfirm {
+		t.Fatalf("step = %d after enter on the options, want the confirm step", run.step)
+	}
+
+	check(run.Wizard, []string{"enter confirm", "esc back", "q quit"}, []string{"← back", "q cancel"})
+	if _, cmd := run.Update(q); cmd == nil {
+		t.Error("q on the confirm step does nothing, want a quit")
+	} else if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Error("q on the confirm step does not quit")
+	}
+	if w, _ := run.Update(esc); w.step != stepOptions {
+		t.Errorf("step = %d after esc on the confirm step, want the options", w.step)
 	}
 }
