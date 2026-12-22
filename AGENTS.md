@@ -69,7 +69,7 @@ Two release tiers, both require a clean `task fmt && task test` pass.
 irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 
 # Latest pre-release (dev)
-irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex -Dev
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1))) -Dev
 ```
 
 ### Rules
