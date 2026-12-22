@@ -51,6 +51,9 @@ func (c *Client) GetEligibleRoles(ctx context.Context) ([]Role, error) {
 		resp.Body.Close()
 
 		for _, item := range result.Value {
+			if item.Properties.EligibilityScheduleID == "" {
+				continue
+			}
 			roles = append(roles, Role{
 				Scope:                 item.Properties.Scope,
 				ScopeDisplay:          DefaultScopeDisplay(item.Properties.Scope, item.Properties.ExpandedProps.Scope.DisplayName),

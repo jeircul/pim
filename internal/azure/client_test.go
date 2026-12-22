@@ -294,7 +294,12 @@ func TestGetEligibleRolesListsInstancesAndKeepsTheScheduleID(t *testing.T) {
 				"scope":"`+sub+`",
 				"roleDefinitionId":"my-role-definition",
 				"roleEligibilityScheduleId":"`+schedule+`",
-				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Reader"}}}}]}`)
+				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Reader"}}}},{
+			"id":"`+provider+`roleEligibilityScheduleInstances/00000000-0000-0000-0000-000000000003",
+			"properties":{
+				"scope":"`+sub+`",
+				"roleDefinitionId":"my-role-definition",
+				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Owner"}}}}]}`)
 	}))
 	roles, err := c.GetEligibleRoles(t.Context())
 	if err != nil {
