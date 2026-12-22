@@ -10,12 +10,12 @@ role-schedule endpoints: **`2020-10-01`**.
 | Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilityScheduleInstances` |
 | Fetch active assignments | GET | `/providers/Microsoft.Authorization/roleAssignmentScheduleInstances` |
 | Activate / deactivate | PUT | `{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{uuid}` |
-| List eligible child resources | GET | `{scope}/providers/Microsoft.Authorization/eligibleChildResources` |
+| List eligible child resources | GET | `{scope}/providers/Microsoft.Authorization/eligibleChildResources?$getAllChildren=true` |
 | List RGs for subscription | GET | `/subscriptions/{subID}/resourceGroups` |
 
 `doRequest` (`internal/azure/client.go`) retries a 429 of any method, at most 4 times. It sends a GET
 at most 3 times on 500, 502, 503, 504 or a transport error. It never repeats a PUT after those errors,
-because Azure may have accepted the request. It waits for `Retry-After`, else 1 s, 2 s, 4 s, ...
+because Azure may have accepted the request. It waits for `Retry-After`, else 1 s, 2 s, 4 s, ... When the wait would pass the context deadline, it returns the last error at once.
 
 ---
 

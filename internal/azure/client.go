@@ -225,6 +225,9 @@ func (c *Client) doRequest(ctx context.Context, method, reqURL, token string, bo
 			return resp, nil
 		}
 
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
+			return nil, err
+		}
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("wait to retry: %w; last error: %w", ctx.Err(), err)

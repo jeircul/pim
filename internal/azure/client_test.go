@@ -176,9 +176,11 @@ func TestDoRequestRetriesOnlyGetOnServerAndTransportErrors(t *testing.T) {
 	}
 }
 
-func TestDoRequestStopsRetryWhenTheContextEnds(t *testing.T) {
+func TestDoRequestFailsAtOnceWhenRetryAfterPassesTheDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		tries := 0
 		c := newClient(staticCredential{}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			tries++
 			resp := jsonResponse(http.StatusServiceUnavailable, `{}`)
 			resp.Header.Set("Retry-After", "60")
 			return resp, nil
@@ -187,11 +189,14 @@ func TestDoRequestStopsRetryWhenTheContextEnds(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		_, err := c.doRequest(ctx, http.MethodGet, armEndpoint+"/", "token", nil)
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "HTTP 503") {
-			t.Errorf("err = %v, want a deadline error that names HTTP 503", err)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+			t.Errorf("err = %v, want HTTP 503", err)
 		}
-		if waited := time.Since(start); waited != 5*time.Second {
-			t.Errorf("waited %v, want 5s", waited)
+		if tries != 1 {
+			t.Errorf("tries = %d, want 1", tries)
+		}
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("waited %v, want 0", waited)
 		}
 	})
 }
