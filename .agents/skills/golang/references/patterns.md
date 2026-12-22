@@ -163,7 +163,7 @@ type Deps struct {
     PrincipalID string
     LoadRoles   func() ([]azure.Role, error)
     LoadSubs    func(mgID string) ([]azure.ManagementGroup, []azure.Subscription, error)
-    Activate    func(role azure.Role, pid, just string, mins int, scope string) error
+    Activate    func(role azure.Role, pid, just string, mins int, scope string) (azure.Outcome, error)
     // ...
 }
 
@@ -172,9 +172,8 @@ deps := activate.Deps{
     LoadRoles: func() ([]azure.Role, error) {
         return client.GetEligibleRoles()
     },
-    Activate: func(role azure.Role, pid, just string, mins int, scope string) error {
-        _, err := client.ActivateRole(role, pid, just, mins, scope)
-        return err
+    Activate: func(role azure.Role, pid, just string, mins int, scope string) (azure.Outcome, error) {
+        return client.ActivateRole(role, pid, just, mins, scope)
     },
 }
 ```

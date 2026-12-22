@@ -25,6 +25,7 @@ func TestConfirmDoneRecordsHumanDuration(t *testing.T) {
 	w.Update(ConfirmDoneMsg{Results: []Result{{
 		RoleName: "Reader",
 		Scope:    "/subscriptions/00000000-0000-0000-0000-000000000000",
+		Outcome:  azure.Outcome{Kind: azure.OutcomeActivated},
 	}}})
 
 	acts := store.RecentActivations()
@@ -38,10 +39,12 @@ func TestConfirmDoneRecordsHumanDuration(t *testing.T) {
 
 // wizardRun drives a Wizard without a terminal and records Activate calls as
 // "schedule ID > target scope". Azure refuses resource groups when refuseRG is set.
+// The first call at another scope returns outcome, and each repeat is already active.
 type wizardRun struct {
 	Wizard
 	calls    []string
 	refuseRG bool
+	outcome  azure.Outcome
 	results  []Result
 }
 
@@ -58,15 +61,20 @@ func newWizard(t *testing.T, deps Deps, roles ...azure.Role) *wizardRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := &wizardRun{}
+	run := &wizardRun{outcome: azure.Outcome{Kind: azure.OutcomeActivated}}
 	deps.Store = store
 	deps.LoadRoles = func() ([]azure.Role, error) { return roles, nil }
-	deps.Activate = func(role azure.Role, _, _ string, _ int, targetScope string) (*azure.ScheduleResponse, error) {
-		run.calls = append(run.calls, role.EligibilityScheduleID+" > "+targetScope)
+	deps.Activate = func(role azure.Role, _, _ string, _ int, targetScope string) (azure.Outcome, error) {
+		call := role.EligibilityScheduleID + " > " + targetScope
+		repeat := slices.Contains(run.calls, call)
+		run.calls = append(run.calls, call)
 		if run.refuseRG && azure.IsResourceGroupScope(targetScope) {
-			return nil, &azure.WidenRequiredError{Requested: targetScope, Wider: sub0, Err: errors.New("refused")}
+			return azure.Outcome{}, &azure.WidenRequiredError{Requested: targetScope, Wider: sub0, Err: errors.New("refused")}
 		}
-		return &azure.ScheduleResponse{}, nil
+		if repeat {
+			return azure.Outcome{Kind: azure.OutcomeAlreadyActive}, nil
+		}
+		return run.outcome, nil
 	}
 	run.Wizard = New(styles.NewTheme(true), styles.DefaultKeyMap, deps)
 	return run
@@ -306,7 +314,7 @@ func TestWidenPromptKeepsTheOldestRefusal(t *testing.T) {
 		items = append(items, activationItem{role: role, targetScope: sub0 + "/resourcegroups/" + name, status: statusRunning})
 	}
 	m := NewConfirm(styles.NewTheme(true), styles.DefaultKeyMap, items, 60, "test", "p",
-		func(azure.Role, string, string, int, string) (*azure.ScheduleResponse, error) { return nil, nil })
+		func(azure.Role, string, string, int, string) (azure.Outcome, error) { return azure.Outcome{}, nil })
 	m.submitted = true
 	refuse := func(i int) activationResultMsg {
 		return activationResultMsg{idx: i, err: &azure.WidenRequiredError{Requested: items[i].targetScope, Wider: sub0, Err: errors.New("refused")}}
@@ -339,8 +347,8 @@ func TestScopeTreePick(t *testing.T) {
 	}{
 		{"resource group under a management group", readerMG, rg, nil, stepScopeTree, "below a subscription"},
 		{"resource group under a subscription", readerSub, rg, []string{rg}, stepConfirm, "Activate on the whole subscription " + sub0 + "? y/N"},
-		{"subscription under a management group", readerMG, sub0, []string{sub0}, stepConfirm, "done"},
-		{"child management group", readerMG, mgB, []string{mgB}, stepConfirm, "done"},
+		{"subscription under a management group", readerMG, sub0, []string{sub0}, stepConfirm, "activated"},
+		{"child management group", readerMG, mgB, []string{mgB}, stepConfirm, "activated"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -389,5 +397,61 @@ func TestScopeTreeNoticeKeepsTheCursorVisible(t *testing.T) {
 	st, _ = st.Update(tea.KeyPressMsg{Code: tea.KeySpace})
 	if strings.Contains(st.View(), "refused") {
 		t.Error("a new selection keeps the old notice")
+	}
+}
+
+func TestWizardReportsTheOutcome(t *testing.T) {
+	tests := []struct {
+		kind       azure.OutcomeKind
+		view       string
+		wantRecord bool
+	}{
+		{azure.OutcomeActivated, "activated", true},
+		{azure.OutcomePending, "requested, not active yet", true},
+		{azure.OutcomePendingApproval, "requested, awaiting approval", false},
+		{azure.OutcomeAlreadyActive, "already active, no change", false},
+		{azure.OutcomeAlreadyRequested, "already requested, no change", false},
+		{azure.OutcomeOther, "requested, unknown Azure status", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.view, func(t *testing.T) {
+			role := eligible("Reader", sub0, "my-subscription")
+			run := newWizard(t, submitDeps("Reader", sub0), role)
+			run.outcome = azure.Outcome{Kind: tc.kind}
+			run.send(roleListLoadMsg{roles: []azure.Role{role}})
+
+			if view := run.View(); !strings.Contains(view, tc.view) || strings.Contains(view, "✓ "+tc.view) != tc.wantRecord {
+				t.Errorf("want %q in the view, with a check mark = %v:\n%s", tc.view, tc.wantRecord, view)
+			}
+			if len(run.results) != 1 || run.results[0].Err != nil || run.results[0].Outcome != run.outcome {
+				t.Errorf("results = %+v, want one with outcome %+v", run.results, run.outcome)
+			}
+			if n := len(run.deps.Store.RecentActivations()); (n == 1) != tc.wantRecord {
+				t.Errorf("recorded %d activations, want a record = %v", n, tc.wantRecord)
+			}
+		})
+	}
+}
+
+func TestTwoRefusedResourceGroupsWidenedToOneSubscription(t *testing.T) {
+	deps := submitDeps("Reader", sub0+"/resourcegroups/rg-a")
+	deps.ScopeFilter = append(deps.ScopeFilter, sub0+"/resourcegroups/rg-b")
+	role := eligible("Reader", sub0, "my-subscription")
+	run := newWizard(t, deps, role)
+	run.refuseRG = true
+	run.send(roleListLoadMsg{roles: []azure.Role{role}})
+	for range 2 {
+		run.send(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	}
+	if len(run.results) != 2 {
+		t.Fatalf("results = %+v, want two", run.results)
+	}
+	for i, want := range []azure.OutcomeKind{azure.OutcomeActivated, azure.OutcomeAlreadyActive} {
+		if r := run.results[i]; r.Err != nil || r.Scope != sub0 || r.Outcome.Kind != want {
+			t.Errorf("result %d = %+v, want outcome %d at %s", i, r, want, sub0)
+		}
+	}
+	if recents := run.deps.Store.RecentActivations(); len(recents) != 1 {
+		t.Errorf("recents = %+v, want one", recents)
 	}
 }

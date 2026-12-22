@@ -96,7 +96,7 @@ accent := ld(lipgloss.Color("#0066cc"), lipgloss.Color("#00ccff"))
 client.GetCurrentUser() (*User, error)
 client.GetEligibleRoles() ([]Role, error)
 client.GetActiveAssignments(principalID string) ([]ActiveAssignment, error)
-client.ActivateRole(role Role, principalID, justification string, minutes int, targetScope string) (*ScheduleResponse, error)
+client.ActivateRole(role Role, principalID, justification string, minutes int, targetScope string) (Outcome, error)
 client.DeactivateRole(assignment ActiveAssignment, principalID string) (*ScheduleResponse, error)
 
 // Client has NO User field — call GetCurrentUser() once at startup.

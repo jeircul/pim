@@ -120,6 +120,24 @@ PUT https://management.azure.com{scopePath}/providers/Microsoft.Authorization/ro
 | `expiration.type` | `"AfterDuration"` | |
 | `expiration.duration` | ISO 8601 duration e.g. `"PT1H30M"` | |
 
+### Response of an activation
+
+HTTP 201 means that Azure accepted the request, not that the role is active. `ActivateRole` maps
+`properties.status` to an `azure.Outcome` (`internal/azure/outcome.go`). The values come from the
+[Status enum](https://learn.microsoft.com/en-us/rest/api/authorization/role-assignment-schedule-requests/create?view=rest-authorization-2020-10-01#status).
+
+| Azure answer | Result |
+|---|---|
+| `Provisioned` | `OutcomeActivated` |
+| `Accepted`, `PendingEvaluation`, `Granted`, `AdminApproved`, `PendingProvisioning`, `ProvisioningStarted`, `PendingExternalProvisioning`, `PendingScheduleCreation`, `ScheduleCreated` | `OutcomePending` |
+| `PendingApproval`, `PendingApprovalProvisioning`, `PendingAdminDecision` | `OutcomePendingApproval` |
+| `Denied`, `AdminDenied`, `Failed`, `FailedAsResourceIsLocked`, `Canceled`, `TimedOut`, `Invalid`, `PendingRevocation`, `Revoked` | error |
+| any other status, or none | `OutcomeOther`, which shows the status |
+| error code `RoleAssignmentExists` | `OutcomeAlreadyActive` |
+| error code `PendingRoleAssignmentRequest` | `OutcomeAlreadyRequested` |
+
+Learn lists the values without a description, so the grouping follows their names.
+
 ### Deactivate body (no scheduleInfo, no linkedRoleEligibilityScheduleId)
 
 ```json
@@ -252,7 +270,7 @@ RG-scope activation fails without a pre-existing assignment.
 | Management group | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 403 `AuthorizationFailed`** for action `Microsoft.Resources/subscriptions/resourceGroups/read` |
 | Subscription | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 400 `InsufficientPermissions`**: "The requestor ... does not have permissions for this request" (live test, 2026-12-22) |
 | Subscription | the same PUT, RG does not exist | **HTTP 404 `ResourceGroupNotFound`** (control for the live test) |
-| Any | PUT any scope | **HTTP 400 `PendingRoleAssignmentRequest`**: a request is already pending; treat as success |
+| Any | PUT any scope | **HTTP 400 `PendingRoleAssignmentRequest`**: a request is already open; `OutcomeAlreadyRequested` |
 
 ### Behaviour of `ActivateRole`
 

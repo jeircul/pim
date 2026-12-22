@@ -113,6 +113,19 @@ pim status --headless --output json
 
 Exit code `0` on success, `1` on error, `130` on user cancel (Ctrl-C).
 
+`pim activate` prints one line for each scope. All of these exit `0`, so read the line when a script needs the access at once:
+
+| Line starts with | Meaning |
+|---|---|
+| `Activated` | the role is active |
+| `Requested, not active yet` | Azure is still activating the role |
+| `Requested, awaiting approval` | an approver must accept the request first |
+| `Already active, no change` | the role was active before; its end time did not change |
+| `Already requested, no change` | an earlier request is still open |
+| `Requested, unknown Azure status "..."` | Azure accepted the request with a status that pim does not know |
+
+A request that Azure denies, cancels or fails exits `1`. After an activation, pim prints a reminder to stderr: run `az account list --refresh` if the `az` CLI does not show the new access. It can take a few minutes.
+
 ### 🔍 pim search
 
 Discover eligible subscriptions before activating. Use `--output toml` to generate a paste-ready `config.toml` favorite entry with the correct ARM scope already filled in.
@@ -160,7 +173,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 
 Azure can refuse an activation at a resource group, or at a resource in one, because you have no access there before the role is active. pim never retries at the subscription by itself.
 
-- **Headless**: the command fails, names the refused scope and the subscription, and exits `1`. Add `--allow-widen` to activate at the whole subscription in that case. pim then prints `widened: requested <resource group>, activated at <subscription>` to stderr.
+- **Headless**: the command fails, names the refused scope and the subscription, and exits `1`. Add `--allow-widen` to activate at the whole subscription in that case. pim then prints `widened: requested <resource group>, activated at <subscription>` to stderr. If Azure did not activate the role at once, the line shows the outcome from the table above instead of `activated`.
 - **TUI**: the wizard asks `Activate on the whole subscription <subscription>? y/N`. Only `y` activates. `n`, Enter, Esc or `q` mark the activation as failed; other keys are ignored.
 
 `--allow-widen` is valid only for `pim activate --headless`. Recent activations record the scope that pim activated.
@@ -246,7 +259,7 @@ key               = 2
 
 ### Recent activations
 
-Press `R` from the dashboard to open the recent activations screen. It shows the last 10 **successful** activations (role, scope, duration, time ago, justification). Press `Enter` on any row to open the activation wizard pre-filled with those details. The wizard targets the recorded scope, even when the role is inherited from a management group. Press `esc` or `q` to return to the dashboard.
+Press `R` from the dashboard to open the recent activations screen. It shows the last 10 **successful** activations (role, scope, duration, time ago, justification). A request that waits for approval, or a role that was already active, is not in the list. Press `Enter` on any row to open the activation wizard pre-filled with those details. The wizard targets the recorded scope, even when the role is inherited from a management group. Press `esc` or `q` to return to the dashboard.
 
 ## 🛠️ Development
 

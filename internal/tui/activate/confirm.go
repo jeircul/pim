@@ -12,12 +12,13 @@ import (
 	"github.com/jeircul/pim/internal/tui/styles"
 )
 
-// Result holds the outcome of a single activation or deactivation.
+// Result holds the result of a single activation.
 type Result struct {
 	RoleName         string
 	Scope            string
 	EligibilityScope string
 	ScheduleID       string
+	Outcome          azure.Outcome // valid when Err is nil
 	Err              error
 }
 
@@ -31,6 +32,7 @@ type activationItem struct {
 	role        azure.Role
 	targetScope string // may be below role.Scope
 	status      itemStatus
+	outcome     azure.Outcome // valid in statusDone
 	err         error
 }
 
@@ -45,8 +47,9 @@ const (
 )
 
 type activationResultMsg struct {
-	idx int
-	err error
+	idx     int
+	outcome azure.Outcome
+	err     error
 }
 
 // Confirm is Step 4: shows a summary and executes activations.
@@ -62,7 +65,7 @@ type Confirm struct {
 	asking        []int // items in statusNeedsWiden, oldest first, so the shown prompt never changes
 	width         int
 	height        int
-	activateFunc  func(role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error)
+	activateFunc  func(role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error)
 }
 
 // NewConfirm creates a Confirm model.
@@ -73,7 +76,7 @@ func NewConfirm(
 	minutes int,
 	justification string,
 	principalID string,
-	activateFunc func(azure.Role, string, string, int, string) (*azure.ScheduleResponse, error),
+	activateFunc func(azure.Role, string, string, int, string) (azure.Outcome, error),
 ) Confirm {
 	return Confirm{
 		theme:         theme,
@@ -108,6 +111,7 @@ func (m Confirm) Update(msg tea.Msg) (Confirm, tea.Cmd) {
 			m.items[msg.idx].status = statusFailed
 		default:
 			m.items[msg.idx].status = statusDone
+			m.items[msg.idx].outcome = msg.outcome
 		}
 		return m, m.finish()
 
@@ -182,8 +186,8 @@ func (m Confirm) runActivation(i int) tea.Cmd {
 	minutes := m.minutes
 	fn := m.activateFunc
 	return func() tea.Msg {
-		_, err := fn(item.role, principalID, justification, minutes, item.targetScope)
-		return activationResultMsg{idx: i, err: err}
+		outcome, err := fn(item.role, principalID, justification, minutes, item.targetScope)
+		return activationResultMsg{idx: i, outcome: outcome, err: err}
 	}
 }
 
@@ -204,6 +208,7 @@ func (m *Confirm) collectResults() []Result {
 			Scope:            it.targetScope,
 			EligibilityScope: it.role.Scope,
 			ScheduleID:       it.role.EligibilityScheduleID,
+			Outcome:          it.outcome,
 			Err:              it.err,
 		})
 	}
@@ -231,7 +236,10 @@ func (m Confirm) View() string {
 		case statusNeedsWiden:
 			statusStr = m.theme.DangerText.Render("refused")
 		case statusDone:
-			statusStr = m.theme.Active.Render("✓ done")
+			statusStr = m.theme.Subtle.Render(it.outcome.String())
+			if it.outcome.Granted() {
+				statusStr = m.theme.Active.Render("✓ " + it.outcome.String())
+			}
 		case statusFailed:
 			msg := "failed"
 			if it.err != nil {
