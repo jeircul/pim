@@ -17,7 +17,7 @@ internal/app/        CLI flag parsing, app composition, ctx setup
 internal/azure/      PIM REST client (client/roles/activation/discovery), errors, scopes, duration
 internal/state/      TOML config + state with mutex-guarded Store
 internal/resolve/    role + scope filters to activation targets (pure, used by headless and the TUI)
-internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go)
+internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go) + stderr progress (progress.go)
 internal/completion/ shell completion script generators (bash/zsh/fish)
 internal/tui/        Bubble Tea screens
   activate/          4-step wizard
@@ -152,6 +152,9 @@ by hand.
 
 **MG timeout behaviour:** inaccessible MG nodes are skipped as stderr warnings —
 not fatal. Results are partial but correct for the nodes that responded.
+
+**Progress:** headless activate and `pim search` report slow steps with `progressf`, on
+stderr and only when stderr is a terminal. Scripts and pipes see no extra output.
 
 **`--mg` matching:** the filter matches an eligibility MG (ID or display name) or the
 physical parent MG (ID only), exact-first with substring fallback. The exact name of an

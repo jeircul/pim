@@ -30,8 +30,9 @@ func runSearch(ctx context.Context, a *app.App, client ClientAPI, out io.Writer)
 	return runSearchWithErr(ctx, a, client, out, noopWriter{})
 }
 
-// runSearchWithErr is the full implementation; errOut receives warnings.
+// runSearchWithErr is the full implementation; errOut receives warnings and progress.
 func runSearchWithErr(ctx context.Context, a *app.App, client ClientAPI, out io.Writer, errOut io.Writer) error {
+	progressf(errOut, "loading eligible roles")
 	roles, err := client.GetEligibleRoles(ctx)
 	if err != nil {
 		return fmt.Errorf("get eligible roles: %w", err)
@@ -159,6 +160,9 @@ func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, 
 	mgToExpand := mgIDsToExpand(roles, mgFilter)
 
 	// Concurrent phase: expand each distinct MG, bounded by mgExpansionWorkers.
+	if len(mgToExpand) > 0 {
+		progressf(errOut, "expanding %d management group(s)", len(mgToExpand))
+	}
 	results := make(map[string]mgExpansionResult, len(mgToExpand))
 	var (
 		mu  sync.Mutex
@@ -176,6 +180,7 @@ func buildSearchHits(ctx context.Context, client ClientAPI, roles []azure.Role, 
 			mu.Lock()
 			defer mu.Unlock()
 			results[mgID] = mgExpansionResult{mgID: mgID, subs: list, parents: parents, warnings: warnings, err: err}
+			progressf(errOut, "expanded management group %s (%d/%d)", mgID, len(results), len(mgToExpand))
 		}()
 	}
 	wg.Wait()
