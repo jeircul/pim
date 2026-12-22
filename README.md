@@ -161,7 +161,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 Azure can refuse an activation at a resource group, or at a resource in one, because you have no access there before the role is active. pim never retries at the subscription by itself.
 
 - **Headless**: the command fails, names the refused scope and the subscription, and exits `1`. Add `--allow-widen` to activate at the whole subscription in that case. pim then prints `widened: requested <resource group>, activated at <subscription>` to stderr.
-- **TUI**: the wizard asks `Activate on the whole subscription <subscription>? y/N`. Only `y` activates. Any other answer marks the activation as failed.
+- **TUI**: the wizard asks `Activate on the whole subscription <subscription>? y/N`. Only `y` activates. `n`, Enter, Esc or `q` mark the activation as failed; other keys are ignored.
 
 `--allow-widen` is valid only for `pim activate --headless`. Recent activations record the scope that pim activated.
 

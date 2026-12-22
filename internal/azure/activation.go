@@ -86,7 +86,8 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 			return &ScheduleResponse{}, nil
 		}
 		if IsResourceGroupScope(scopePath) && errors.As(err, &apiErr) &&
-			(apiErr.StatusCode == 403 || strings.EqualFold(apiErr.Code, "AuthorizationFailed") ||
+			(IsSubscriptionScope(role.Scope) || IsManagementGroupScope(role.Scope)) &&
+			(strings.EqualFold(apiErr.Code, "AuthorizationFailed") ||
 				strings.EqualFold(apiErr.Code, errCodeInsufficientPermissions)) {
 			return nil, &WidenRequiredError{
 				Requested: scopePath,

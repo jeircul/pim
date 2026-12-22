@@ -257,11 +257,14 @@ RG-scope activation fails without a pre-existing assignment.
 
 ### Behaviour of `ActivateRole`
 
-On HTTP 403, `AuthorizationFailed` or `InsufficientPermissions` at an RG or a resource in one,
-`ActivateRole` returns `*WidenRequiredError{Requested, Wider, Err}`. It sends one PUT and never
-changes the scope. `Wider` is the subscription that holds `Requested`.
+On `AuthorizationFailed` or `InsufficientPermissions` at an RG or a resource in one, for a
+subscription or MG eligibility, `ActivateRole` returns `*WidenRequiredError{Requested, Wider, Err}`.
+Another error code (for example a 403 `RequestDisallowedByPolicy`) or an RG or resource
+eligibility returns a plain error. It sends one PUT and never changes the scope. `Wider` is the
+subscription that holds `Requested`.
 
-The same request body, with the same `linkedRoleEligibilityScheduleId`, works at `Wider`. That
+The same request body, with the same `linkedRoleEligibilityScheduleId`, works at `Wider`, because
+the eligibility covers the subscription. That
 grants the role on the whole subscription, so only the user may choose it:
 
 - headless: `--allow-widen` calls `ActivateRole` again at `Wider`;

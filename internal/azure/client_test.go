@@ -206,13 +206,17 @@ func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
 		status    int
 		code      string
 		wantWiden bool
+		elig      string
 	}{
-		{"resource group, 403 AuthorizationFailed", rg, 403, "AuthorizationFailed", true},
-		{"resource group, 400 InsufficientPermissions", rg, 400, "InsufficientPermissions", true},
-		{"resource, 403 AuthorizationFailed", vm, 403, "AuthorizationFailed", true},
-		{"resource group, 404 ResourceGroupNotFound", rg, 404, "ResourceGroupNotFound", false},
-		{"subscription, 403 AuthorizationFailed", sub, 403, "AuthorizationFailed", false},
-		{"subscription, 400 InsufficientPermissions", sub, 400, "InsufficientPermissions", false},
+		{"resource group, 403 AuthorizationFailed", rg, 403, "AuthorizationFailed", true, ""},
+		{"resource group, 400 InsufficientPermissions", rg, 400, "InsufficientPermissions", true, ""},
+		{"resource, 403 AuthorizationFailed", vm, 403, "AuthorizationFailed", true, ""},
+		{"resource group under an MG eligibility, 403 AuthorizationFailed", rg, 403, "AuthorizationFailed", true, "/providers/Microsoft.Management/managementGroups/my-mgmt-group"},
+		{"resource group, 403 RequestDisallowedByPolicy", rg, 403, "RequestDisallowedByPolicy", false, ""},
+		{"resource group, 404 ResourceGroupNotFound", rg, 404, "ResourceGroupNotFound", false, ""},
+		{"resource under a resource group eligibility, 403 AuthorizationFailed", vm, 403, "AuthorizationFailed", false, rg},
+		{"subscription, 403 AuthorizationFailed", sub, 403, "AuthorizationFailed", false, ""},
+		{"subscription, 400 InsufficientPermissions", sub, 400, "InsufficientPermissions", false, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,7 +233,11 @@ func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, `{"error":{"code":"`+tc.code+`","message":"refused"}}`)
 			}))
-			_, err := c.ActivateRole(t.Context(), Role{Scope: sub}, "p", "j", 60, tc.scope)
+			elig := sub
+			if tc.elig != "" {
+				elig = tc.elig
+			}
+			_, err := c.ActivateRole(t.Context(), Role{Scope: elig}, "p", "j", 60, tc.scope)
 
 			var widen *WidenRequiredError
 			if got := errors.As(err, &widen); got != tc.wantWiden {
