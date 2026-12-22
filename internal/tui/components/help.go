@@ -15,34 +15,35 @@ func RenderHelp(theme styles.Theme, keys styles.KeyMap, width int) string {
 		bindings []key.Binding
 	}{
 		{
-			"Navigation",
+			"Dashboard",
 			[]key.Binding{
-				keys.Dashboard,
-				keys.Status,
 				keys.Activate,
+				keys.Status,
 				keys.Deactivate,
 				keys.Favorites,
-				keys.Back,
+				keys.Recent,
+				key.NewBinding(key.WithKeys("1-9"), key.WithHelp("1–9", "activate favorite")),
 				keys.Quit,
 			},
 		},
 		{
-			"Lists",
+			"Other screens",
 			[]key.Binding{
 				keys.Up,
 				keys.Down,
 				key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle select")),
 				keys.Enter,
-				key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter")),
+				keys.Back,
 				keys.Refresh,
+				keys.Help,
 			},
 		},
 		{
 			"Activation wizard",
 			[]key.Binding{
-				key.NewBinding(key.WithKeys("→"), key.WithHelp("→", "next step")),
-				key.NewBinding(key.WithKeys("←"), key.WithHelp("←", "previous step")),
-				key.NewBinding(key.WithKeys("1-9"), key.WithHelp("1–9", "launch favorite")),
+				key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter roles or scopes")),
+				key.NewBinding(key.WithKeys("right", "left"), key.WithHelp("→/←", "expand or collapse a scope, change the duration")),
+				key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "switch between duration and justification")),
 			},
 		},
 		{
