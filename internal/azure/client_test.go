@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -190,5 +191,60 @@ func TestActivateRoleRejectsCraftedScope(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("server saw %d requests; want 0", n)
+	}
+}
+
+func TestActivateRoleNeverWidensARefusedScope(t *testing.T) {
+	const (
+		sub = "/subscriptions/00000000-0000-0000-0000-000000000000"
+		rg  = sub + "/resourcegroups/my-rg"
+		vm  = rg + "/providers/Microsoft.Compute/virtualMachines/my-vm"
+	)
+	tests := []struct {
+		name      string
+		scope     string
+		status    int
+		code      string
+		wantWiden bool
+	}{
+		{"resource group, 403 AuthorizationFailed", rg, 403, "AuthorizationFailed", true},
+		{"resource group, 400 InsufficientPermissions", rg, 400, "InsufficientPermissions", true},
+		{"resource, 403 AuthorizationFailed", vm, 403, "AuthorizationFailed", true},
+		{"resource group, 404 ResourceGroupNotFound", rg, 404, "ResourceGroupNotFound", false},
+		{"subscription, 403 AuthorizationFailed", sub, 403, "AuthorizationFailed", false},
+		{"subscription, 400 InsufficientPermissions", sub, 400, "InsufficientPermissions", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var puts []string
+			c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut {
+					_, _ = io.WriteString(w, `{"value":[]}`)
+					return
+				}
+				mu.Lock()
+				puts = append(puts, strings.Split(r.URL.Path, "/providers/Microsoft.Authorization/")[0])
+				mu.Unlock()
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":{"code":"`+tc.code+`","message":"refused"}}`)
+			}))
+			_, err := c.ActivateRole(t.Context(), Role{Scope: sub}, "p", "j", 60, tc.scope)
+
+			var widen *WidenRequiredError
+			if got := errors.As(err, &widen); got != tc.wantWiden {
+				t.Fatalf("err = %v; is a WidenRequiredError = %v, want %v", err, got, tc.wantWiden)
+			}
+			if tc.wantWiden && (widen.Requested != tc.scope || widen.Wider != sub) {
+				t.Errorf("Requested, Wider = %q, %q; want %q, %q", widen.Requested, widen.Wider, tc.scope, sub)
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || !strings.Contains(err.Error(), tc.code) {
+				t.Errorf("err = %v; want the API error with code %s", err, tc.code)
+			}
+			if len(puts) != 1 || puts[0] != tc.scope {
+				t.Errorf("PUT scopes = %q; want only %q", puts, tc.scope)
+			}
+		})
 	}
 }

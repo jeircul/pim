@@ -379,17 +379,10 @@ func (m *AppModel) wizardDeps(fav *state.Favorite) activate.Deps {
 			defer callCancel()
 			return client.ListEligibleResourceGroups(callCtx, subID)
 		},
-		Activate: func(role azure.Role, pid, justification string, minutes int, targetScope string) (string, error) {
+		Activate: func(role azure.Role, pid, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error) {
 			callCtx, callCancel := context.WithTimeout(ctx, 60*time.Second)
 			defer callCancel()
-			resp, err := client.ActivateRole(callCtx, role, pid, justification, minutes, targetScope)
-			if err != nil {
-				return "", err
-			}
-			if resp == nil {
-				return "", nil
-			}
-			return resp.EffectiveScope, nil
+			return client.ActivateRole(callCtx, role, pid, justification, minutes, targetScope)
 		},
 	}
 

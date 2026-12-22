@@ -42,7 +42,7 @@ type Deps struct {
 	LoadActive       func() ([]azure.ActiveAssignment, error)
 	LoadSubs         func(mgID string) ([]azure.ManagementGroup, []azure.Subscription, error)
 	LoadRGs          func(subID string) ([]azure.ResourceGroup, error)
-	Activate         func(role azure.Role, principalID, justification string, minutes int, targetScope string) (string, error)
+	Activate         func(role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error)
 	EligibilityScope string
 	ScheduleID       string
 }
@@ -374,6 +374,8 @@ func (w Wizard) startConfirm(minutes int, justification string) (Wizard, tea.Cmd
 		w.deps.PrincipalID,
 		w.deps.Activate,
 	)
+	w.confirm.width = w.width
+	w.confirm.height = w.height
 	w.step = stepConfirm
 
 	// --yes: auto-submit immediately via a typed message so Confirm.Update handles it.

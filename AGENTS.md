@@ -92,7 +92,7 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 
 - `linkedRoleEligibilityScheduleId` must be the full ARM resource path, not a bare GUID.
 - Inherited MG-level eligibilities are invisible when re-queried at child scopes.
-- RG-scope activation returns 403 (chicken-and-egg). The client falls back to subscription scope automatically. The fallback **widens** the granted scope, so `ScheduleResponse.EffectiveScope` carries the scope Azure actually accepted. Callers must report and record that, never the requested scope.
+- Azure refuses RG- and resource-scope activation with 403 `AuthorizationFailed` or 400 `InsufficientPermissions` (chicken-and-egg). `ActivateRole` then returns `*azure.WidenRequiredError` and sends nothing else: the client **never changes the scope it was given**. Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription, and callers then report and record `Wider`. `--yes` never answers the prompt.
 - `roleAssignmentSchedules` GET at RG scope returns 400 or 500 when the caller lacks read access. Both are treated as "not active".
 - `GetEligibleRoles` and `GetActiveAssignments` paginate via `nextLink`.
 - `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. The TUI role list shows this order. Never remove the sort.
@@ -109,7 +109,7 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
 - `--role`: exact-first, substring-fallback over distinct role names. Several distinct substring hits return `AmbiguousError`.
 - Activate requires `--scope`. It names a scope by ARM path, subscription GUID, the ID of an eligible MG, or the exact display name of an eligibility. A substring returns `NotExactError` with candidates. A token that names several scopes returns `AmbiguousError`.
 - A `--scope` or `--role` filter that yields no target returns an error and no targets. No role filter returns `RoleRequiredError`, unless `ScheduleID` matches.
-- Coverage: the narrowest ARM ancestor wins. Else a single MG eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several MG eligibilities use `ListAllSubscriptionsUnderMG` in headless mode. The TUI passes a nil lookup and gets `AmbiguousError`. An RG or resource that only an MG eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the client would retry at the subscription.
+- Coverage: the narrowest ARM ancestor wins. Else a single MG eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several MG eligibilities use `ListAllSubscriptionsUnderMG` in headless mode. The TUI passes a nil lookup and gets `AmbiguousError`. An RG or resource that only an MG eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the user must name the subscription instead.
 - Deactivate `--scope`: assignments at or under the ARM path win. Else `resolve.Select` runs once over all display names, exact-first with substring fallback. A blank filter, or a path with no subscription or MG ID, matches nothing.
 
 ## Favorites behaviour

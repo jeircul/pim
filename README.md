@@ -129,7 +129,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 
 **`--role`**: an exact name wins. If no name is exact, a substring that matches one role name works. A substring that matches several role names is an error that lists them. In `pim activate --headless`, each `--role` must cover at least one of the named scopes, or nothing activates.
 
-**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope your eligibility sits at. One exception: if Azure refuses a resource group, or a resource in one, with a 403, pim retries at its subscription and prints a note. Each `--scope` must be one of:
+**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope your eligibility sits at. It uses a wider scope only when you allow it, see [When Azure refuses a resource group](#-when-azure-refuses-a-resource-group). Each `--scope` must be one of:
 
 | Value | Named scope |
 |---|---|
@@ -153,7 +153,16 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 - If several management groups grant the role, pick one in the list. The target stays the subscription you named.
 - With `--yes`, a `--scope` that the headless rules refuse activates nothing. pim prints the error and exits `1`. A dashboard shortcut (1-9) shows the same error on the dashboard.
 - A favorite or recent entry uses its own role, scope, duration and justification, not the flags. The wizard asks for a field that the entry leaves blank.
-- The 403 exception above also applies in the TUI. A resource group that you pick in the scope tree can still activate at its subscription.
+- If Azure refuses a resource group, the wizard asks before it uses the whole subscription. `--yes` does not answer that question.
+
+### 🚧 When Azure refuses a resource group
+
+Azure can refuse an activation at a resource group, or at a resource in one, because you have no access there before the role is active. pim never retries at the subscription by itself.
+
+- **Headless**: the command fails, names the refused scope and the subscription, and exits `1`. Add `--allow-widen` to activate at the whole subscription in that case. pim then prints `widened: requested <resource group>, activated at <subscription>` to stderr.
+- **TUI**: the wizard asks `Activate on the whole subscription <subscription>? y/N`. Only `y` activates. Any other answer marks the activation as failed.
+
+`--allow-widen` is valid only for `pim activate --headless`. Recent activations record the scope that pim activated.
 
 ## 🐚 Shell completions
 
