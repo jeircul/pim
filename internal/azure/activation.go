@@ -34,7 +34,10 @@ func (c *Client) ActivateRole(ctx context.Context, role Role, principalID, justi
 	if err != nil {
 		return Outcome{}, err
 	}
-	minutes = ClampMinutes(minutes)
+	minutes, err = roundMinutes(float64(minutes))
+	if err != nil {
+		return Outcome{}, err
+	}
 
 	scopePath := NormalizeScope(role.Scope)
 	if strings.TrimSpace(targetScope) != "" {

@@ -59,9 +59,11 @@ pim                          # TUI dashboard — shows active elevations and fav
 pim activate                 # launch activation wizard from step 1
 pim deactivate               # select and deactivate active elevations
 pim status                   # view active and eligible roles
+pim status --headless        # print active roles only
 pim search my-subscription   # find eligible subscriptions matching "my-subscription"
 pim search 00000000-...      # find by subscription GUID
-pim version                  # print version
+pim --version                # print version
+pim help                     # print every command and flag
 ```
 
 ### 🏎️ Flag acceleration
@@ -78,7 +80,7 @@ pim activate --role Reader --scope my-subscription
 # Bare subscription GUID expands to /subscriptions/<guid>
 pim activate --role Reader --scope 00000000-0000-0000-0000-000000000000
 
-# Auto-submit with no TUI interaction
+# Submit without the confirm step, then quit with a summary
 pim activate \
   --role Reader \
   --scope 00000000-0000-0000-0000-000000000000 \
@@ -92,7 +94,8 @@ Use the subscription GUID from `pim search` as `--scope` for headless activation
 ### 🤖 Headless mode (scripting / CI)
 
 ```sh
-# Activate — --role and --scope are required; --time defaults to 1h
+# Activate: --role and --scope are required
+# --time defaults to default_duration in config.toml, else 1h
 # --scope takes an ARM path, a subscription GUID, or the exact name of an eligible scope
 pim activate --headless \
   --role Reader \
@@ -107,11 +110,11 @@ pim deactivate --headless --role Reader
 # Deactivate all eligible (use with care)
 pim deactivate --headless --yes
 
-# Status as JSON
+# Active roles as JSON; eligible roles are not in the output, see pim search
 pim status --headless --output json
 ```
 
-Exit code `0` on success, `1` on error, `130` on user cancel (Ctrl-C).
+Exit code `0` on success, `1` on error. A request that waits for approval is a success.
 
 `pim activate` prints one line for each scope. All of these exit `0`, so read the line when a script needs the access at once:
 
@@ -125,6 +128,29 @@ Exit code `0` on success, `1` on error, `130` on user cancel (Ctrl-C).
 | `Requested, unknown Azure status "..."` | Azure accepted the request with a status that pim does not know |
 
 A request that Azure denies, cancels or fails exits `1`. After an activation, pim reminds you (headless on stderr, the TUI in its summary) to run `az account list --refresh` if the `az` CLI does not show the new access. It can take a few minutes.
+
+## 🚩 Flags
+
+pim checks the values of `--time` and `--output` on every command, then ignores a flag that the command does not use. It refuses a flag marked "only" on any other command.
+
+| Flag | Used by | Meaning |
+|---|---|---|
+| `--role`, `-r <name>` | `activate`, `deactivate --headless` | role name; repeat for more roles |
+| `--scope <scope>` | `activate`, `deactivate --headless` | target scope; repeat for more scopes. See [the matching policy](#-matching-policy-for---role-and---scope) |
+| `--time`, `-t <duration>` | `activate` | `30m` to `24h`. See [Duration format](#%EF%B8%8F-duration-format) |
+| `--justification`, `-j <text>` | `activate` | reason for the activation |
+| `--yes`, `-y` | `activate`, `deactivate --headless` | `activate`: submit without the confirm step. `deactivate --headless`: deactivate all when no filter is set |
+| `--headless` | `activate`, `deactivate`, `status` | run without the TUI |
+| `--allow-widen` | only `activate --headless` | activate the whole subscription [when Azure refuses a resource group](#-when-azure-refuses-a-resource-group) |
+| `--output`, `-o <format>` | `search`, `status --headless` | `search`: `table`, `json` or `toml`. `status`: `table` or `json` |
+| `--mg <name>` | only `search` | limit the search to a management group (ID or display name) |
+| `--config-dir <dir>` | all | directory of `config.toml` and `state.toml` |
+| `--version`, `-V` | | print the version |
+| `--help`, `-h` | | print the help |
+
+`search` refuses `--role`, `--scope`, `--time`, `--justification` and `--yes`.
+
+Short command names: `a` (activate), `d`, `off`, `deact` (deactivate), `s`, `st` (status), `v` (version).
 
 ### 🔍 pim search
 
@@ -193,16 +219,28 @@ pim completion fish > ~/.config/fish/completions/pim.fish
 
 ## ⏱️ Duration format
 
-The parser accepts any integer or decimal hours (`1h`, `1.5h` = 90 min), minutes (`30m`, `45m`), and mixed units (`1h30m`).
+`--time`, `default_duration` and a favorite's `duration` accept hours (`1h`, `1.5h`), minutes (`90m`) and mixed units (`1h30m`).
+
+- The range is `30m` to `24h`. pim refuses a value outside it.
+- pim rounds to the nearest 30 minutes, so `45m` becomes `1h`. The headless result line shows the duration that pim requested.
+- The policy of the role can set a lower maximum. Azure then refuses the request, and its message names `ExpirationRule`.
 
 ## 🔐 Authentication
 
 Uses the existing `az login` / `Connect-AzAccount` session automatically.  
 Set `PIM_ALLOW_DEVICE_LOGIN=true` (or `1` / `yes`) to allow interactive device code fallback when no cached credential is found.
 
+## 🩺 Troubleshooting
+
+- **`az` does not show the new access.** Run `az account list --refresh`. New access can take a few minutes.
+- **The Azure error names `MfaRule`.** The role needs multifactor authentication. Sign in again with it (`az logout`, then `az login`), and retry.
+- **The role needs a Conditional Access authentication context.** pim cannot start the extra sign-in that Azure then asks for. Activate the role in the Azure portal.
+- **A group membership is missing.** pim lists Azure resource roles only. It does not support PIM for Groups or Microsoft Entra roles.
+- **A `--scope` name is refused.** Only an exact name activates. Get the GUID from `pim search`.
+
 ## ⚙️ Configuration
 
-State is stored in the platform config directory:
+State is stored in the platform config directory. `--config-dir` overrides it:
 
 | Platform | Path |
 |---|---|
@@ -265,7 +303,7 @@ Press `R` from the dashboard to open the recent activations screen. It shows the
 
 ### Prerequisites
 
-- [Go](https://go.dev/dl/) 1.26+
+- [Go](https://go.dev/dl/) 1.27.5+
 - [Task](https://taskfile.dev/) (task runner)
 - [GoReleaser](https://goreleaser.com/) (releases only)
 
@@ -294,11 +332,13 @@ task clean    # remove build artefacts
 ## 📤 Release
 
 ```sh
-git tag vX.Y.Z
-git push origin vX.Y.Z
+task release:dev      # pre-release from a branch that is not main; computes the tag
+task release:stable   # stable release from an up-to-date main; asks for the tag
 ```
 
-GoReleaser builds cross-platform archives (linux, darwin, windows — amd64 + arm64) and attaches them to the GitHub release automatically.
+Do not push a `v*` tag by hand. The tasks run the tests and the check for sensitive identifiers before they push the tag.
+
+GoReleaser then builds archives for Linux, macOS and Windows (amd64 and arm64). It writes the release notes from the commits.
 
 ## ⚠️ Disclaimer
 

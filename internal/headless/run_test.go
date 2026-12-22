@@ -216,7 +216,7 @@ func TestRunActivate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t, tc.cfg)
 			out, err := captureOutput(t, func(w io.Writer) error {
-				return runActivate(context.Background(), a, tc.client, "uid-1", w)
+				return runActivate(context.Background(), a, tc.client, w)
 			})
 			if tc.wantErr != "" {
 				if err == nil {
@@ -506,7 +506,7 @@ func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
 				Command: app.CmdActivate, Roles: []string{tc.role}, Scopes: tc.scopes, TimeStr: "1h", Justification: "test",
 			})
 			client := &mockClient{eligible: tc.eligible}
-			err := runActivate(t.Context(), a, client, "uid-1", io.Discard)
+			err := runActivate(t.Context(), a, client, io.Discard)
 			if !slices.Equal(client.activated, tc.want) {
 				t.Errorf("activated %q, want %q", client.activated, tc.want)
 			}
@@ -534,7 +534,7 @@ func TestRunActivateLooksUpSubscriptionAcrossManagementGroups(t *testing.T) {
 			"my-other-mgmt-group": {{ID: "00000000-0000-0000-0000-000000000000"}},
 		},
 	}
-	if err := runActivate(t.Context(), a, client, "uid-1", io.Discard); err != nil {
+	if err := runActivate(t.Context(), a, client, io.Discard); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if want := []string{testSub}; !slices.Equal(client.activated, want) {
@@ -569,7 +569,7 @@ func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
 				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
 			})
 			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", tc.eligible, "A")}, activateErr: apiErr}
-			err := runActivate(t.Context(), a, client, "uid-1", io.Discard)
+			err := runActivate(t.Context(), a, client, io.Discard)
 			if !errors.Is(err, apiErr) {
 				t.Fatalf("error %v does not wrap the API error", err)
 			}
@@ -593,10 +593,38 @@ func captureActivate(t *testing.T, a *app.App, client *mockClient) (stdout, stde
 		orig := os.Stderr
 		os.Stderr = w.(*os.File)
 		defer func() { os.Stderr = orig }()
-		stdout, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, "uid-1", w) })
+		stdout, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, w) })
 		return nil
 	})
 	return stdout, stderr, err
+}
+
+func TestRunActivateChecksDefaultDurationFirst(t *testing.T) {
+	a := newTestApp(t, app.Config{Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}})
+	a.Store.Config.Preferences.DefaultDuration = "15m"
+	client := &mockClient{principalErr: errors.New("identity resolved"), eligibleErr: errors.New("roles loaded")}
+	err := dispatch(t.Context(), a, client, io.Discard, io.Discard)
+	const want = `default_duration in config.toml: parse "15m": duration out of range; use 30m to 24h`
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %s", err, want)
+	}
+	if client.principalHits != 0 {
+		t.Errorf("PrincipalID calls = %d, want 0", client.principalHits)
+	}
+}
+
+func TestRunActivatePrintsTheEffectiveDuration(t *testing.T) {
+	a := newTestApp(t, app.Config{
+		Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "45m", Justification: "test",
+	})
+	client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "A")}, outcome: azure.Outcome{Kind: azure.OutcomeActivated}}
+	out, _, err := captureActivate(t, a, client)
+	if want := "Activated: Reader @ " + testSub + " for 1h\n"; err != nil || out != want {
+		t.Errorf("output = %q, %v, want %q", out, err, want)
+	}
+	if recents := a.Store.RecentActivations(); len(recents) != 1 || recents[0].Duration != "1h" {
+		t.Errorf("recents = %+v, want one entry for 1h", recents)
+	}
 }
 
 func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {

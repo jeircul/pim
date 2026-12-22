@@ -366,28 +366,30 @@ func (w Wizard) startNextScopeTree() (Wizard, tea.Cmd) {
 }
 
 func (w Wizard) startOptions() (Wizard, tea.Cmd) {
-	defaultMinutes := w.deps.Store.DefaultDurationMinutes()
+	minutes := w.deps.Store.DefaultDurationMinutes()
+	timeSet := false
 	if w.deps.TimeStr != "" {
-		if m, err := azure.ParseDurationMinutes(w.deps.TimeStr); err == nil {
-			defaultMinutes = m
+		m, err := azure.ParseDurationMinutes(w.deps.TimeStr)
+		if err != nil && w.deps.AutoSubmit {
+			return w, failedCmd(err)
+		}
+		if err == nil {
+			minutes, timeSet = m, true
 		}
 	}
 	w.options = NewOptions(
 		w.theme, w.keys,
-		defaultMinutes,
+		minutes,
 		w.deps.Store.RecentJustifications(),
 		w.deps.Justific,
 	)
 	w.step = stepOptions
 
 	// Flag acceleration: if --time and --justification both provided, skip options step.
-	if w.deps.TimeStr != "" && w.deps.Justific != "" {
-		mins, err := azure.ParseDurationMinutes(w.deps.TimeStr)
-		if err == nil {
-			w.lastMinutes = mins
-			w.lastJustification = w.deps.Justific
-			return w.startConfirm(mins, w.deps.Justific)
-		}
+	if timeSet && w.deps.Justific != "" {
+		w.lastMinutes = minutes
+		w.lastJustification = w.deps.Justific
+		return w.startConfirm(minutes, w.deps.Justific)
 	}
 
 	return w, w.options.Init()

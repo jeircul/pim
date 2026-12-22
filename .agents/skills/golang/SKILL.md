@@ -11,7 +11,7 @@ version: "1.0"
 
 ## Project snapshot
 
-- **Module**: `github.com/jeircul/pim` | **Go**: 1.26
+- **Module**: `github.com/jeircul/pim` | **Go**: 1.27.5
 - **TUI**: `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`, `charm.land/huh/v2`
 - **Azure**: `azidentity` + `azcore` + raw REST (no ARM SDK for PIM)
 - **Persistence**: TOML via `github.com/BurntSushi/toml`
@@ -37,7 +37,7 @@ return fmt.Errorf("decode user: %w", err)
 // Lowercase, no trailing period.
 ```
 
-## Go 1.26 patterns to prefer
+## Go 1.27 patterns to prefer
 
 - `iter.Seq` / `iter.Seq2` for iterators; range-over-func
 - `omitzero` struct tag for JSON/TOML zero-value omission

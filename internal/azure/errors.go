@@ -9,10 +9,8 @@ import (
 	"strings"
 )
 
-var (
-	ErrUserCancelled = errors.New("user cancelled")
-	ErrNoCredential  = errors.New("no supported Azure login found; sign in with 'az login' or 'Connect-AzAccount'")
-)
+// ErrNoCredential means that no supported Azure login is available.
+var ErrNoCredential = errors.New("no supported Azure login found; sign in with 'az login' or 'Connect-AzAccount'")
 
 // APIError is a structured HTTP error returned by the Azure REST API.
 type APIError struct {
