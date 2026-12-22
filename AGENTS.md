@@ -4,7 +4,7 @@ Terminal-based Azure Privileged Identity Management role activation. Bubble Tea 
 
 ## Stack
 
-- Go 1.26
+- Go 1.27.5
 - TUI: Bubble Tea v2, Lip Gloss v2, Bubbles v2
 - Azure: `azidentity` + `azcore` + raw REST (no ARM SDK for PIM)
 - Persistence: TOML via BurntSushi/toml (`~/.config/pim/`)
@@ -77,6 +77,7 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - Never push a `v*` tag manually — always use `task release:dev` or `task release:stable`.
 - `release:stable` requires `main` to be up to date with `origin/main` (fetches before checking).
 - `release:dev` is blocked on `main` and `renovate/*` branches.
+- GoReleaser writes the release notes from the commits. Never add a `CHANGELOG.md`.
 
 ## Rules
 
@@ -87,6 +88,13 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - `context.Context` is per-call, never stored on structs.
 - No inline comments; godoc on exported symbols only.
 - Delete obsolete code in the same change. No opportunistic refactoring.
+
+## CLI flags
+
+- `newFlagSet` in `internal/app/config.go` defines every flag. `TestEveryFlagIsDocumentedAndCompleted` fails when `pim help`, the README Flags section or a completion script misses one.
+- A completion script offers a flag only for the commands that use it, although the parser accepts more.
+- A parse error prints one error and a pointer to `pim help`, never the full help.
+- Durations run from 30m to 24h, and a value outside is an error. pim rounds to 30 minutes, and prints and records the rounded value.
 
 ## Azure PIM API quirks
 
@@ -120,7 +128,7 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
 ## Favorites behaviour
 
 - `Favorite.Complete()` returns true when `role`, `scope`, `duration`, and `justification` are all non-empty. All four are editable in the favorites screen; any field missing from the editor makes every TUI-created favorite permanently incomplete.
-- Dashboard 1–9 shortcut: if `Complete()` → `startWizard` with `AutoSubmit=true` and `favoritePending=true`; activation result shown as dashboard notice, TUI stays open. A resolver error (`WizardFailedMsg`) also returns to the dashboard as a notice. If not `Complete()` → error notice, no activation.
+- Dashboard 1–9 shortcut: if `Complete()` → `startWizard` with `AutoSubmit=true` and `favoritePending=true`; activation result shown as dashboard notice, TUI stays open. A resolver error or an invalid duration (`WizardFailedMsg`) also returns to the dashboard as a notice. If not `Complete()` → error notice, no activation.
 - `favoritePending` on `AppModel` distinguishes favorite-triggered activations (return to dashboard) from manual wizard activations (quit with summary).
 - Favorites screen `ActivateMsg` always opens the wizard (incomplete favorites stop at the missing step).
 - **`autoAdvance`** (`rolelist.go`) with scope filters calls `resolve.Resolve`. Precedence for the role: exact `schedule_id`, then roles with the exact name at `eligibility_scope`, then all roles.
@@ -183,7 +191,7 @@ See `.agents/skills/golang/references/mg-search.md` for the full design referenc
 
 ## Public-artifact sanitization (mandatory)
 
-**Scope:** every PR body, commit message, README/CHANGELOG/docs edit, code comment, example block, and test fixture that will be committed, pushed, or posted publicly.
+**Scope:** every PR body, commit message, README/docs edit, code comment, example block, and test fixture that will be committed, pushed, or posted publicly.
 
 **Hard rule:** Identifiers that originate from user-pasted terminal output, chat history, or a live environment are sensitive by default. Never echo them verbatim into any committed or public artifact.
 

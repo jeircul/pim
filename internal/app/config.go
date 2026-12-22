@@ -3,8 +3,11 @@ package app
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+
+	"github.com/jeircul/pim/internal/azure"
 )
 
 // Command names.
@@ -95,27 +98,7 @@ func Parse(args []string) (Config, error) {
 		return cfg, flag.ErrHelp
 	}
 
-	fs := flag.NewFlagSet("pim", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-
-	var roles, scopes multiFlag
-	fs.Var(&roles, "role", "role name filter (repeatable)")
-	fs.Var(&scopes, "scope", "scope path (repeatable)")
-	fs.StringVar(&cfg.TimeStr, "time", "", "activation duration (e.g. 1h, 30m, 1h30m)")
-	fs.StringVar(&cfg.TimeStr, "t", "", "activation duration (shorthand)")
-	fs.StringVar(&cfg.Justification, "justification", "", "justification text")
-	fs.StringVar(&cfg.Justification, "j", "", "justification (shorthand)")
-	fs.BoolVar(&cfg.Yes, "yes", false, "skip confirmation prompt")
-	fs.BoolVar(&cfg.Yes, "y", false, "skip confirmation (shorthand)")
-	fs.BoolVar(&cfg.Headless, "headless", false, "non-TUI mode; exit with code 0/1")
-	fs.BoolVar(&cfg.AllowWiden, "allow-widen", false, "activate at the whole subscription when Azure refuses a resource group (activate --headless only)")
-
-	var outStr string
-	fs.StringVar(&outStr, "output", "table", "output format: table | json | toml")
-	fs.StringVar(&outStr, "o", "table", "output format (shorthand)")
-	fs.StringVar(&cfg.ConfigDir, "config-dir", "", "override config directory")
-	fs.StringVar(&cfg.MGFilter, "mg", "", "filter by management group (matches eligibility scope or physical parent)")
-
+	fs := newFlagSet(&cfg)
 	remaining := args
 	for {
 		if err := fs.Parse(remaining); err != nil {
@@ -135,18 +118,18 @@ func Parse(args []string) (Config, error) {
 		remaining = rest[1:]
 	}
 
-	cfg.Roles = []string(roles)
-	cfg.Scopes = []string(scopes)
-
-	switch strings.ToLower(strings.TrimSpace(outStr)) {
-	case "table":
-		cfg.Output = OutputTable
-	case "json":
-		cfg.Output = OutputJSON
-	case "toml":
-		cfg.Output = OutputTOML
+	output := OutputFormat(strings.ToLower(strings.TrimSpace(string(cfg.Output))))
+	switch output {
+	case OutputTable, OutputJSON, OutputTOML:
 	default:
-		return cfg, fmt.Errorf("invalid --output %q: must be table, json, or toml", outStr)
+		return cfg, fmt.Errorf("invalid --output %q: must be table, json, or toml", cfg.Output)
+	}
+	cfg.Output = output
+
+	if cfg.TimeStr != "" {
+		if _, err := azure.ParseDurationMinutes(cfg.TimeStr); err != nil {
+			return cfg, fmt.Errorf("--time: %w", err)
+		}
 	}
 
 	if cfg.Command == CmdSearch && (len(cfg.Roles) > 0 || len(cfg.Scopes) > 0 || cfg.TimeStr != "" || cfg.Justification != "" || cfg.Yes) {
@@ -162,6 +145,34 @@ func Parse(args []string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// newFlagSet binds every pim flag to cfg. It prints nothing, because main reports
+// the parse error.
+func newFlagSet(cfg *Config) *flag.FlagSet {
+	fs := flag.NewFlagSet("pim", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	roles, scopes := (*multiFlag)(&cfg.Roles), (*multiFlag)(&cfg.Scopes)
+	output := (*string)(&cfg.Output)
+	fs.Var(roles, "role", "role name filter (repeatable)")
+	fs.Var(roles, "r", "role name filter (shorthand)")
+	fs.Var(scopes, "scope", "scope filter (repeatable)")
+	fs.StringVar(&cfg.TimeStr, "time", "", "activation duration (e.g. 1h, 30m, 1h30m)")
+	fs.StringVar(&cfg.TimeStr, "t", "", "activation duration (shorthand)")
+	fs.StringVar(&cfg.Justification, "justification", "", "justification text")
+	fs.StringVar(&cfg.Justification, "j", "", "justification (shorthand)")
+	fs.BoolVar(&cfg.Yes, "yes", false, "skip confirmation prompt")
+	fs.BoolVar(&cfg.Yes, "y", false, "skip confirmation (shorthand)")
+	fs.BoolVar(&cfg.Headless, "headless", false, "non-TUI mode; exit with code 0/1")
+	fs.BoolVar(&cfg.AllowWiden, "allow-widen", false, "activate at the whole subscription when Azure refuses a resource group (activate --headless only)")
+	fs.StringVar(output, "output", string(OutputTable), "output format: table | json | toml")
+	fs.StringVar(output, "o", string(OutputTable), "output format (shorthand)")
+	fs.StringVar(&cfg.ConfigDir, "config-dir", "", "override config directory")
+	fs.StringVar(&cfg.MGFilter, "mg", "", "filter by management group (matches eligibility scope or physical parent)")
+	fs.BoolVar(&cfg.Version, "version", false, "print version")
+	fs.BoolVar(&cfg.Version, "V", false, "print version (shorthand)")
+	return fs
 }
 
 // IsHeadless reports whether the run should skip the TUI entirely.
@@ -191,25 +202,61 @@ func (m *multiFlag) Set(v string) error {
 
 // PrintHelp writes usage to stderr.
 func PrintHelp() {
-	fmt.Fprint(os.Stderr, `pim — Azure PIM role elevation manager
+	fmt.Fprint(os.Stderr, helpText)
+}
+
+const helpText = `pim: Azure PIM role elevation manager
 
 Usage:
-  pim                          launch TUI dashboard
-  pim activate [flags]         activate roles (TUI, flags pre-fill wizard)
-  pim deactivate               deactivate roles (TUI)
-  pim status                   view active/eligible roles (TUI)
-  pim search [query]           list PIM-eligible subscriptions; optional query filters by name or GUID (exact-first, substring-fallback); use --output json for machine-readable output; use --output toml for paste-ready favorites; use --mg to limit to a management group
-  pim completion <bash|zsh|fish>  print shell completion script
-  pim version                  print version
+  pim                                  open the TUI dashboard
+  pim activate [flags]                 activate roles in the TUI; flags pre-fill the wizard
+  pim activate --headless [flags]      activate without a TUI; needs --role and --scope
+  pim deactivate                       deactivate roles in the TUI
+  pim deactivate --headless [flags]    deactivate without a TUI; needs --role, --scope or --yes
+  pim status                           show active and eligible roles in the TUI
+  pim status --headless [flags]        print active roles only
+  pim search [query] [flags]           list eligible subscriptions, filtered by name or GUID
+  pim completion <bash|zsh|fish>       print a shell completion script
+  pim version                          print the version
+  pim help                             print this help
 
-Activation flags:
-  --role <name>         pre-filter by role name (repeatable)
-  --scope <path>        target scope path (repeatable)
-  --time, -t <dur>      duration: 1h, 30m, 1h30m, 1.5h
-  --justification, -j   justification text
-  --yes, -y             skip confirmation prompt
-  --headless            non-TUI mode (for scripting)
-  --allow-widen         activate at the whole subscription when Azure refuses a resource group (headless only)
-  --output, -o          table | json | toml (headless only)
-`)
-}
+Aliases:
+  activate: a    deactivate: deact, off, d    status: st, s    version: v
+
+Role and scope flags (activate, deactivate --headless):
+  --role, -r <name>         role name, exact or a substring of one role name (repeatable)
+  --scope <scope>           activate: ARM path, subscription GUID, management group ID, or exact
+                            display name; a partial name never activates (repeatable)
+                            deactivate: ARM path, GUID, or display name
+
+Activation flags (activate):
+  --time, -t <duration>     30m to 24h, rounded to 30 minutes: 30m, 1h30m, 1.5h
+                            (default: default_duration in config.toml, else 1h)
+  --justification, -j <text>
+                            reason for the activation
+  --allow-widen             activate the whole subscription when Azure refuses a resource group
+                            (activate --headless only)
+
+Search flags (search):
+  --mg <name>               limit the search to a management group (ID or display name)
+
+General flags:
+  --headless                run without the TUI (activate, deactivate, status)
+  --yes, -y                 activate: submit without the confirm step
+                            deactivate --headless: deactivate all when no filter is set
+  --output, -o <format>     search: table, json or toml; status --headless: table or json
+  --config-dir <dir>        directory of config.toml and state.toml
+  --version, -V             print the version
+  --help, -h                print this help
+
+Examples:
+  pim activate --role Reader --scope my-subscription
+  pim activate --headless -r Reader --scope 00000000-0000-0000-0000-000000000000 -t 1h -j "Deploy"
+  pim deactivate --headless --role Reader
+  pim status --headless --output json
+  pim search my-subscription --output toml
+
+Exit codes:
+  0  success; also a request that waits for approval, and a role that is already active
+  1  error
+`

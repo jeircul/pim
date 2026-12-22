@@ -3,8 +3,14 @@ package app
 import (
 	"errors"
 	"flag"
+	"io"
+	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeircul/pim/internal/completion"
 )
 
 func TestParse_commands(t *testing.T) {
@@ -24,9 +30,12 @@ func TestParse_commands(t *testing.T) {
 		{[]string{"s"}, CmdStatus, false, false},
 		{[]string{"version"}, "", true, false},
 		{[]string{"v"}, "", true, false},
+		{[]string{"--version"}, "", true, false},
+		{[]string{"-V"}, "", true, false},
 		{[]string{"completion", "bash"}, CmdCompletion, false, false},
 		{[]string{"help"}, "", false, true},
 		{[]string{"-h"}, "", false, true},
+		{[]string{"activate", "--help"}, "", false, true},
 	}
 
 	for _, tc := range tests {
@@ -54,7 +63,7 @@ func TestParse_activationFlags(t *testing.T) {
 	cfg, err := Parse([]string{
 		"activate",
 		"--role", "Reader",
-		"--role", "Owner",
+		"-r", "Owner",
 		"--scope", "/sub/aaa",
 		"--time", "2h",
 		"--justification", "ticket",
@@ -68,8 +77,8 @@ func TestParse_activationFlags(t *testing.T) {
 	if cfg.Command != CmdActivate {
 		t.Errorf("Command = %q, want activate", cfg.Command)
 	}
-	if len(cfg.Roles) != 2 {
-		t.Errorf("Roles = %v, want 2", cfg.Roles)
+	if !slices.Equal(cfg.Roles, []string{"Reader", "Owner"}) {
+		t.Errorf("Roles = %v, want [Reader Owner]", cfg.Roles)
 	}
 	if len(cfg.Scopes) != 1 || cfg.Scopes[0] != "/sub/aaa" {
 		t.Errorf("Scopes = %v, want [/sub/aaa]", cfg.Scopes)
@@ -226,4 +235,65 @@ func TestAllowWidenNeedsHeadlessActivate(t *testing.T) {
 	if err != nil || cfg.AllowWiden {
 		t.Errorf("Parse(activate --headless --yes) = %v, %v; want no AllowWiden", cfg.AllowWiden, err)
 	}
+}
+
+func TestParseRejectsBadTime(t *testing.T) {
+	for _, value := range []string{"25h", "10m", "soon"} {
+		if _, err := Parse([]string{"activate", "--time", value}); err == nil || !strings.HasPrefix(err.Error(), "--time: ") {
+			t.Errorf("Parse(--time %s) error = %v, want a --time error", value, err)
+		}
+	}
+}
+
+func TestParseErrorPrintsNothing(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	_, parseErr := Parse([]string{"activate", "--bogus"})
+	os.Stderr = orig
+	w.Close()
+	printed, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parseErr == nil || len(printed) != 0 {
+		t.Errorf("Parse(--bogus) = %v and printed %q, want an error and no output", parseErr, printed)
+	}
+}
+
+func TestEveryFlagIsDocumentedAndCompleted(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, reference, ok := strings.Cut(string(readme), "## 🚩 Flags\n")
+	if !ok {
+		t.Fatal("README.md has no Flags section")
+	}
+	reference, _, _ = strings.Cut(reference, "\n## ")
+	texts := map[string]string{"pim help": helpText, "README.md Flags section": reference}
+	for shell, write := range map[string]func(io.Writer){"bash": completion.Bash, "zsh": completion.Zsh, "fish": completion.Fish} {
+		var sb strings.Builder
+		write(&sb)
+		texts[shell+" completion"] = sb.String()
+	}
+
+	newFlagSet(&Config{}).VisitAll(func(f *flag.Flag) {
+		dash, fish := "--", "-l "
+		if len(f.Name) == 1 {
+			dash, fish = "-", "-s "
+		}
+		for name, text := range texts {
+			want := dash + f.Name
+			if name == "fish completion" {
+				want = fish + f.Name
+			}
+			if !regexp.MustCompile(`(^|[^\w-])` + regexp.QuoteMeta(want) + `($|[^\w-])`).MatchString(text) {
+				t.Errorf("%s does not list %s", name, want)
+			}
+		}
+	})
 }

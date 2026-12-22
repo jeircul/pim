@@ -38,8 +38,7 @@ func run() error {
 			app.PrintHelp()
 			return nil
 		}
-		app.PrintHelp()
-		return err
+		return fmt.Errorf("%w\nrun 'pim help' for usage", err)
 	}
 
 	if cfg.Version {
