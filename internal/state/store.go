@@ -285,17 +285,15 @@ func (s *Store) ReplaceFavorite(i int, f Favorite) error {
 	return nil
 }
 
-// RemoveFavorite deletes a favorite by label.
-func (s *Store) RemoveFavorite(label string) {
+// RemoveFavorite deletes the favorite at index i of Favorites.
+func (s *Store) RemoveFavorite(i int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := s.Config.Favorites[:0]
-	for _, f := range s.Config.Favorites {
-		if f.Label != label {
-			out = append(out, f)
-		}
+	if i < 0 || i >= len(s.Config.Favorites) {
+		return fmt.Errorf("remove favorite %d of %d: no such favorite", i, len(s.Config.Favorites))
 	}
-	s.Config.Favorites = out
+	s.Config.Favorites = slices.Delete(s.Config.Favorites, i, i+1)
+	return nil
 }
 
 // DefaultDurationMinutes returns the configured default duration in minutes.

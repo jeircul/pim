@@ -92,6 +92,21 @@ func TestNewFavoriteRefusesALabelInUse(t *testing.T) {
 	}
 }
 
+func TestDeleteRemovesOnlyTheSelectedFavorite(t *testing.T) {
+	first, second := state.Favorite{Label: "a", Role: "Reader"}, state.Favorite{Label: "a", Role: "Owner"}
+	for _, tc := range []struct {
+		keys string
+		want state.Favorite
+	}{{"xy", second}, {"jxy", first}} {
+		m := newTestModel(t)
+		m.store.Config.Favorites = []state.Favorite{first, second}
+		m = typeText(m, tc.keys)
+		if got := m.store.Favorites(); !slices.Equal(got, []state.Favorite{tc.want}) || m.cursor != 0 || m.saveErr != nil {
+			t.Errorf("keys %q: favorites = %+v, cursor = %d, error = %v; want only %+v", tc.keys, got, m.cursor, m.saveErr, tc.want)
+		}
+	}
+}
+
 func TestEditOfRoleOrScopeForgetsTheEligibility(t *testing.T) {
 	fav := state.Favorite{Label: "a", Role: "Reader", Scope: "/subscriptions/my-subscription",
 		EligibilityScope: "my-eligibility-scope", ScheduleID: "my-schedule"}

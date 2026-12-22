@@ -53,9 +53,20 @@ func TestStoreFavorites(t *testing.T) {
 		t.Fatalf("expected updated role Contributor, got %q", f.Role)
 	}
 
-	s.RemoveFavorite("dev")
+	if err := s.RemoveFavorite(1); err != nil {
+		t.Fatal(err)
+	}
 	if len(s.Config.Favorites) != 1 {
 		t.Fatalf("expected 1 favorite after remove, got %d", len(s.Config.Favorites))
+	}
+}
+
+func TestRemoveFavoriteRefusesABadIndex(t *testing.T) {
+	s := &Store{Config: Config{Favorites: []Favorite{{Label: "a"}}}}
+	for _, i := range []int{-1, 1} {
+		if err := s.RemoveFavorite(i); err == nil || len(s.Favorites()) != 1 {
+			t.Errorf("RemoveFavorite(%d) = %v with %d favorites left, want an error and 1", i, err, len(s.Favorites()))
+		}
 	}
 }
 

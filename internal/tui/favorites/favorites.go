@@ -179,19 +179,16 @@ func (m Model) updateEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 func (m Model) updateDelete(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "y", "enter":
-		favs := m.store.Favorites()
-		if m.cursor < len(favs) {
-			m.store.RemoveFavorite(favs[m.cursor].Label)
-			if err := m.store.SaveConfig(); err != nil {
-				m.saveErr = fmt.Errorf("delete favorite: %w", err)
-			} else {
-				m.saveErr = nil
-			}
-			if m.cursor >= len(m.store.Favorites()) && m.cursor > 0 {
-				m.cursor--
-			}
-		}
 		m.step = favStepList
+		if m.saveErr = m.store.RemoveFavorite(m.cursor); m.saveErr != nil {
+			return m, nil
+		}
+		if err := m.store.SaveConfig(); err != nil {
+			m.saveErr = fmt.Errorf("delete favorite: %w", err)
+		}
+		if m.cursor >= len(m.store.Favorites()) && m.cursor > 0 {
+			m.cursor--
+		}
 	case "n", "esc":
 		m.step = favStepList
 	}
