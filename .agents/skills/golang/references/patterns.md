@@ -33,6 +33,8 @@ func (m Model) Init() tea.Cmd {
 
 `styles.NewTheme(isDark)` builds every style. `Accent`, `Muted`, `Danger` and `Success` are `color.Color` values, not styles. A screen gets the theme in its constructor.
 
+`AppModel.Init` asks the terminal for its background color, and the theme is dark until the answer comes. `AppModel.withTheme` then calls `WithTheme` on every screen. A new screen, wizard step or spinner needs a line there.
+
 ## Dependency injection
 
 Screens do not hold an `*azure.Client`. They get functions, and the root model binds the client, the context and a timeout for each call:

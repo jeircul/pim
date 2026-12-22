@@ -81,7 +81,6 @@ type AppModel struct {
 	favoritePending bool
 	width           int
 	height          int
-	isDark          bool
 	showHelp        bool
 	exitSummary     string
 	exitErr         error
@@ -115,7 +114,20 @@ func New(a *app.App, ctx context.Context, cancel context.CancelFunc) (AppModel, 
 	}, nil
 }
 
-// Init initialises the active screen and resolves the user identity in the background.
+// withTheme returns a copy of m with theme on every screen.
+func (m AppModel) withTheme(theme Theme) AppModel {
+	m.theme = theme
+	m.dashboardModel = m.dashboardModel.WithTheme(theme)
+	m.statusModel = m.statusModel.WithTheme(theme)
+	m.wizardModel = m.wizardModel.WithTheme(theme)
+	m.deactivateModel = m.deactivateModel.WithTheme(theme)
+	m.favoritesModel = m.favoritesModel.WithTheme(theme)
+	m.recentModel = m.recentModel.WithTheme(theme)
+	return m
+}
+
+// Init initialises the active screen, asks the terminal for its background color
+// and resolves the user identity in the background.
 func (m AppModel) Init() tea.Cmd {
 	resolveUser := func() tea.Msg {
 		callCtx, callCancel := context.WithTimeout(m.ctx, 30*time.Second)
@@ -124,9 +136,9 @@ func (m AppModel) Init() tea.Cmd {
 		return userReadyMsg{principalID: principalID, err: err}
 	}
 	if m.a.Config.Command == "" {
-		return tea.Batch(resolveUser, m.dashboardModel.Init())
+		return tea.Batch(tea.RequestBackgroundColor, resolveUser, m.dashboardModel.Init())
 	}
-	return resolveUser
+	return tea.Batch(tea.RequestBackgroundColor, resolveUser)
 }
 
 // Update routes messages to the active screen and handles global keys.
@@ -137,9 +149,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 
 	case tea.BackgroundColorMsg:
-		m.isDark = msg.IsDark()
-		m.theme = NewTheme(m.isDark)
-		return m, nil
+		return m.withTheme(NewTheme(msg.IsDark())), nil
 
 	case userReadyMsg:
 		if msg.err != nil {

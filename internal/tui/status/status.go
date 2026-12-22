@@ -51,6 +51,13 @@ func New(
 	}
 }
 
+// WithTheme returns a copy of m that renders with theme.
+func (m Model) WithTheme(theme styles.Theme) Model {
+	m.theme = theme
+	m.spinner = m.spinner.WithStyle(theme.Active)
+	return m
+}
+
 // Init starts the spinner and triggers data load.
 func (m Model) Init() tea.Cmd {
 	if m.loadFunc == nil {

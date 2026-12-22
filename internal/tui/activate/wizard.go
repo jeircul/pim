@@ -97,6 +97,19 @@ func (w Wizard) WithSize(width, height int) Wizard {
 	return w
 }
 
+// WithTheme returns a copy of w with theme on all step models.
+func (w Wizard) WithTheme(theme styles.Theme) Wizard {
+	w.theme = theme
+	w.roleList.theme = theme
+	w.roleList.spinner = w.roleList.spinner.WithStyle(theme.Active)
+	w.scopeTree.theme = theme
+	w.scopeTree.spinner = w.scopeTree.spinner.WithStyle(theme.Active)
+	w.options.theme = theme
+	w.confirm.theme = theme
+	w.confirm.spinner = w.confirm.spinner.WithStyle(theme.Active)
+	return w
+}
+
 // Init starts the first step (or fast-forwards if flags allow).
 func (w Wizard) Init() tea.Cmd {
 	return w.roleList.Init()

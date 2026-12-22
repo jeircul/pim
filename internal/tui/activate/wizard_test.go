@@ -3,6 +3,7 @@ package activate
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -526,6 +527,35 @@ func TestEscClearsTheFilterBeforeItLeavesTheStep(t *testing.T) {
 					t.Errorf("the second esc sends %T, want WizardCancelMsg", msg)
 				}
 			})
+		}
+	}
+}
+
+func TestWithThemeReachesEveryStep(t *testing.T) {
+	dark := styles.NewTheme(true)
+	role := eligible("Reader", mgA, "My Mgmt Group")
+	run := startWizard(t, Deps{}, role)
+	run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+	w := run.Wizard
+	w.scopeTree.root.loading = true
+	w.options = NewOptions(dark, styles.DefaultKeyMap, 60, nil, "")
+	w.confirm = NewConfirm(dark, styles.DefaultKeyMap, []activationItem{{role: role, targetScope: sub0, status: statusRunning}}, 60, "test", "p", nil)
+	loading := New(dark, styles.DefaultKeyMap, w.deps)
+
+	for name, w := range map[string]Wizard{"loading": loading, "loaded": w} {
+		w = w.WithTheme(styles.NewTheme(false))
+		for step := stepRoleList; step <= stepConfirm; step++ {
+			if name == "loading" && step != stepRoleList {
+				continue
+			}
+			w.step = step
+			view := w.View()
+			for _, c := range []color.Color{dark.Accent, dark.Muted, dark.Success} {
+				r, g, b, _ := c.RGBA()
+				if strings.Contains(view, fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)) {
+					t.Errorf("%s: step %d uses the dark color %v", name, step, c)
+				}
+			}
 		}
 	}
 }

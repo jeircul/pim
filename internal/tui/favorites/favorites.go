@@ -63,6 +63,12 @@ func New(theme styles.Theme, keys styles.KeyMap, store *state.Store) Model {
 	}
 }
 
+// WithTheme returns a copy of m that renders with theme.
+func (m Model) WithTheme(theme styles.Theme) Model {
+	m.theme = theme
+	return m
+}
+
 // Init is a no-op.
 func (m Model) Init() tea.Cmd { return nil }
 

@@ -20,6 +20,12 @@ func NewSpinner(style lipgloss.Style) Spinner {
 	return Spinner{model: s}
 }
 
+// WithStyle returns a copy of s that renders with style.
+func (s Spinner) WithStyle(style lipgloss.Style) Spinner {
+	s.model.Style = style
+	return s
+}
+
 // Init returns the initial tick command.
 func (s Spinner) Init() tea.Cmd {
 	return s.model.Tick

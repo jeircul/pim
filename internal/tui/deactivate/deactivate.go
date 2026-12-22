@@ -89,6 +89,13 @@ func New(
 	}
 }
 
+// WithTheme returns a copy of m that renders with theme.
+func (m Model) WithTheme(theme styles.Theme) Model {
+	m.theme = theme
+	m.spinner = m.spinner.WithStyle(theme.Active)
+	return m
+}
+
 type loadMsg struct {
 	active []azure.ActiveAssignment
 	err    error
