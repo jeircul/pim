@@ -120,7 +120,7 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
 - Favorites screen `ActivateMsg` always opens the wizard (incomplete favorites stop at the missing step).
 - **`autoAdvance`** (`rolelist.go`) with scope filters calls `resolve.Resolve`. Precedence for the role: exact `schedule_id`, then roles with the exact name at `eligibility_scope`, then all roles.
   - Targets → `RoleListResolvedMsg` → options or confirm.
-  - Typed error with `AutoSubmit` → error state and `WizardFailedMsg`. Nothing activates, and Enter is inert.
+  - Typed error or role-load error with `AutoSubmit` → error state and `WizardFailedMsg`. Nothing activates. A dashboard favorite returns to the dashboard; any other run prints the error and exits 1.
   - Typed error without `AutoSubmit` → notice line, and the list keeps the roles a manual pick can take further. A manual pick resolves that role alone. A partial or blank `--scope` then opens the scope tree with nothing selected.
 - `autoAdvance` without scope filters selects a single role. A subscription or MG role opens the scope tree; an RG or resource role goes to options. With `AutoSubmit` it does not select an RG role, because no step would name the scope.
 - A favorite or recent entry's `role`, `scope`, `duration` and `justification` replace the CLI flags, also when they are blank (`wizardDeps` in `app.go`). An entry without a scope stops at the scope step.

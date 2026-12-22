@@ -184,8 +184,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.favoritePending = false
 			m.dashboardModel.SetNotice(fmt.Sprintf("favorite not activated: %v", msg.Err), true)
 			m.screen = ScreenDashboard
+			return m, nil
 		}
-		return m, nil
+		m.exitSummary = fmt.Sprintf("failed:  %v\n", msg.Err)
+		m.exitErr = msg.Err
+		return m, tea.Quit
 
 	case activate.WizardCancelMsg:
 		if m.favoritePending {

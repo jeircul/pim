@@ -137,6 +137,23 @@ func TestAutoAdvance(t *testing.T) {
 	}
 }
 
+func TestLoadErrorFailsAnAutoSubmitRun(t *testing.T) {
+	loadErr := errors.New("list roles")
+	for _, autoSubmit := range []bool{true, false} {
+		m := RoleList{autoSubmit: autoSubmit}
+		m, cmd := m.Update(roleListLoadMsg{err: loadErr})
+		if m.err != loadErr || (cmd != nil) != autoSubmit {
+			t.Fatalf("autoSubmit %v: err = %v, sends a message = %v", autoSubmit, m.err, cmd != nil)
+		}
+		if !autoSubmit {
+			continue
+		}
+		if msg, ok := cmd().(WizardFailedMsg); !ok || msg.Err != loadErr {
+			t.Errorf("message = %#v, want WizardFailedMsg with the load error", msg)
+		}
+	}
+}
+
 func TestActiveKeyIgnoresDefinitionPrefix(t *testing.T) {
 	const def = "/providers/Microsoft.Authorization/roleDefinitions/" + guid0
 	if activeKey(sub0+def, sub0) != activeKey(def, sub0+"/") {

@@ -64,8 +64,11 @@ func TestWizardFailure(t *testing.T) {
 		m.screen = ScreenActivate
 		m.favoritePending = favorite
 
-		next, _ := m.Update(activate.WizardFailedMsg{Err: errors.New("no target")})
+		next, cmd := m.Update(activate.WizardFailedMsg{Err: errors.New("no target")})
 		m = next.(AppModel)
+		if quits := cmd != nil; quits == favorite || quits != (m.exitErr != nil) || quits != strings.Contains(m.exitSummary, "no target") {
+			t.Errorf("favorite %v: quits = %v, exitErr = %v, exitSummary = %q", favorite, quits, m.exitErr, m.exitSummary)
+		}
 
 		want := ScreenActivate
 		if favorite {

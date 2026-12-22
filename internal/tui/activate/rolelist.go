@@ -26,8 +26,8 @@ type RoleListResolvedMsg struct {
 	Targets []resolve.Target
 }
 
-// WizardFailedMsg is sent when an auto-submit run has filters that name no
-// target. The wizard shows the error and activates nothing.
+// WizardFailedMsg is sent when an auto-submit run cannot load the roles, or has
+// filters that name no target. The wizard activates nothing.
 type WizardFailedMsg struct {
 	Err error
 }
@@ -136,6 +136,9 @@ func (m RoleList) Update(msg tea.Msg) (RoleList, tea.Cmd) {
 		}
 		m.applyFilter()
 		if m.err != nil {
+			if m.autoSubmit {
+				return m, failedCmd(m.err)
+			}
 			return m, nil
 		}
 		cmd := m.autoAdvance()
@@ -234,7 +237,7 @@ func (m *RoleList) autoAdvance() tea.Cmd {
 	}
 	if m.autoSubmit {
 		m.err = err
-		return func() tea.Msg { return WizardFailedMsg{Err: err} }
+		return failedCmd(err)
 	}
 	var roleRequired *resolve.RoleRequiredError
 	if !errors.As(err, &roleRequired) {
@@ -345,6 +348,10 @@ func selectedCmd(r azure.Role) tea.Cmd {
 
 func resolvedCmd(targets []resolve.Target) tea.Cmd {
 	return func() tea.Msg { return RoleListResolvedMsg{Targets: targets} }
+}
+
+func failedCmd(err error) tea.Cmd {
+	return func() tea.Msg { return WizardFailedMsg{Err: err} }
 }
 
 // activeKey joins the role GUID and the scope, because Azure prefixes role
