@@ -1,12 +1,14 @@
 package activate
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/jeircul/pim/internal/azure"
+	"github.com/jeircul/pim/internal/resolve"
 	"github.com/jeircul/pim/internal/state"
 	"github.com/jeircul/pim/internal/tui/styles"
 )
@@ -131,12 +133,12 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 		return w.startOptions()
 
 	case ScopeTreeDoneMsg:
-		for _, scope := range msg.Scopes {
-			w.items = append(w.items, activationItem{
-				role:        msg.Role,
-				targetScope: scope,
-			})
+		items, err := resolvePicks(msg.Role, msg.Scopes)
+		if err != nil {
+			w.scopeTree = w.scopeTree.withNotice(err)
+			return w, nil
 		}
+		w.items = append(w.items, items...)
 		if len(w.scopeQueue) > 0 {
 			w.scopeQueue = w.scopeQueue[1:]
 		}
@@ -205,6 +207,32 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 		}
 	}
 	return w, cmd
+}
+
+// resolvePicks checks the scopes picked in the tree of role with the resolver. A
+// management group skips it: a child group path does not show its parent, but the
+// tree lists only groups under role.
+func resolvePicks(role azure.Role, scopes []string) ([]activationItem, error) {
+	var items []activationItem
+	var rest []string
+	for _, scope := range scopes {
+		if azure.IsManagementGroupScope(scope) {
+			items = append(items, activationItem{role: role, targetScope: scope})
+			continue
+		}
+		rest = append(rest, scope)
+	}
+	if len(rest) == 0 {
+		return items, nil
+	}
+	targets, err := resolve.Resolve(context.Background(), []azure.Role{role}, resolve.Request{Roles: []string{role.RoleName}, Scopes: rest}, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range targets {
+		items = append(items, activationItem{role: t.Role, targetScope: t.Scope})
+	}
+	return items, nil
 }
 
 // handleBack navigates one step back or cancels the wizard. It does nothing

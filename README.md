@@ -153,6 +153,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 - If several management groups grant the role, pick one in the list. The target stays the subscription you named.
 - With `--yes`, a `--scope` that the headless rules refuse activates nothing. pim prints the error and exits `1`. A dashboard shortcut (1-9) shows the same error on the dashboard.
 - A favorite or recent entry uses its own role, scope, duration and justification, not the flags. The wizard asks for a field that the entry leaves blank.
+- The scope tree follows the same rules. A resource group that only a management group eligibility could cover shows an error, and you pick its subscription instead.
 - If Azure refuses a resource group, the wizard asks before it uses the whole subscription. `--yes` does not answer that question.
 
 ### 🚧 When Azure refuses a resource group

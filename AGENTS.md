@@ -110,6 +110,7 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
 - Activate requires `--scope`. It names a scope by ARM path, subscription GUID, the ID of an eligible MG, or the exact display name of an eligibility. A substring returns `NotExactError` with candidates. A token that names several scopes returns `AmbiguousError`.
 - A `--scope` or `--role` filter that yields no target returns an error and no targets. No role filter returns `RoleRequiredError`, unless `ScheduleID` matches.
 - Coverage: the narrowest ARM ancestor wins. Else a single MG eligibility is linked without a membership check (`Target.Trusted`), and ARM validates it. Several MG eligibilities use `ListAllSubscriptionsUnderMG` in headless mode. The TUI passes a nil lookup and gets `AmbiguousError`. An RG or resource that only an MG eligibility could cover returns `BelowSubscriptionError`: Azure refuses that PUT, and the user must name the subscription instead.
+- A pick in the TUI scope tree goes through `resolve.Resolve` too (`resolvePicks` in `wizard.go`), and a typed error stays on the tree as a notice. A management group pick skips it, because a child MG path does not show its parent.
 - Deactivate `--scope`: assignments at or under the ARM path win. Else `resolve.Select` runs once over all display names, exact-first with substring fallback. A blank filter, or a path with no subscription or MG ID, matches nothing.
 
 ## Favorites behaviour

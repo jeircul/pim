@@ -44,6 +44,7 @@ type ScopeTree struct {
 	selected  map[string]bool // set of selected scope paths
 	filter    string
 	filtering bool
+	notice    error // why the last confirmed selection was refused
 	width     int
 	height    int
 	// subRoot is true when the tree is rooted at a subscription (not an MG).
@@ -269,6 +270,7 @@ func (m ScopeTree) Update(msg tea.Msg) (ScopeTree, tea.Cmd) {
 				if n.loadErr != nil && n != m.root && n.kind != azure.ScopeSubscription {
 					break
 				}
+				m.notice = nil
 				scope := n.scope
 				if m.selected[scope] {
 					delete(m.selected, scope)
@@ -433,11 +435,25 @@ func (m ScopeTree) visibleRows() int {
 	if m.height == 0 {
 		return max(1, len(m.flat))
 	}
-	v := m.height - 6
+	v := m.height - 6 - strings.Count(m.noticeView(), "\n")
 	if v < 1 {
 		return 1
 	}
 	return v
+}
+
+// withNotice returns a copy of m that shows err above the tree.
+func (m ScopeTree) withNotice(err error) ScopeTree {
+	m.notice = err
+	m.adjustViewport()
+	return m
+}
+
+func (m ScopeTree) noticeView() string {
+	if m.notice == nil {
+		return ""
+	}
+	return m.theme.DangerText.Width(m.width).Render(m.notice.Error()) + "\n\n"
 }
 
 // View renders the scope tree step.
@@ -445,6 +461,7 @@ func (m ScopeTree) View() string {
 	var sb strings.Builder
 
 	sb.WriteString(m.theme.Title.Render(fmt.Sprintf("Choose scope for %s:", m.role.RoleName)) + "\n")
+	sb.WriteString(m.noticeView())
 
 	if m.filtering {
 		sb.WriteString(m.theme.Subtle.Render("Filter: ") + m.filter + "█\n")

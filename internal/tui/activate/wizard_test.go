@@ -324,3 +324,70 @@ func TestWidenPromptKeepsTheOldestRefusal(t *testing.T) {
 		t.Errorf("no prompt for the other refusal:\n%s", view)
 	}
 }
+
+func TestScopeTreePick(t *testing.T) {
+	const rg = sub0 + "/resourcegroups/my-rg"
+	readerMG := eligible("Reader", mgA, "My Mgmt Group")
+	readerSub := eligible("Reader", sub0, "my-subscription")
+	tests := []struct {
+		name     string
+		role     azure.Role
+		pick     string
+		want     []string
+		wantStep wizardStep
+		view     string
+	}{
+		{"resource group under a management group", readerMG, rg, nil, stepScopeTree, "below a subscription"},
+		{"resource group under a subscription", readerSub, rg, []string{rg}, stepConfirm, "Activate on the whole subscription " + sub0 + "? y/N"},
+		{"subscription under a management group", readerMG, sub0, []string{sub0}, stepConfirm, "done"},
+		{"child management group", readerMG, mgB, []string{mgB}, stepConfirm, "done"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := submitDeps("Reader", "")
+			deps.ScopeFilter = nil
+			run := startWizard(t, deps, tc.role)
+			run.refuseRG = true
+			if run.step != stepScopeTree {
+				t.Fatalf("step = %d, want the scope tree", run.step)
+			}
+			run.scopeTree.selected = map[string]bool{tc.pick: true}
+			run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+			var want []string
+			for _, scope := range tc.want {
+				want = append(want, tc.role.EligibilityScheduleID+" > "+scope)
+			}
+			if !slices.Equal(run.calls, want) {
+				t.Errorf("Activate calls = %q, want %q", run.calls, want)
+			}
+			if view := run.View(); run.step != tc.wantStep || !strings.Contains(view, tc.view) {
+				t.Errorf("step = %d, want %d and %q in the view:\n%s", run.step, tc.wantStep, tc.view, view)
+			}
+		})
+	}
+}
+
+func TestScopeTreeNoticeKeepsTheCursorVisible(t *testing.T) {
+	st := newTestScopeTree(nil)
+	st.width, st.height = 40, 12
+	var subs []azure.Subscription
+	for i := range 10 {
+		subs = append(subs, azure.Subscription{ID: guid0, DisplayName: "my-subscription-" + string(rune('a'+i))})
+	}
+	st, _ = st.Update(scopeChildrenMsg{parentScope: st.root.scope, subs: subs})
+	for range 5 {
+		st, _ = st.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	before := strings.Count(st.View(), "\n")
+
+	st = st.withNotice(errors.New(strings.Repeat("refused ", 8)))
+	view := st.View()
+	if !strings.Contains(view, "refused") || !strings.Contains(view, "my-subscription-e") || strings.Count(view, "\n") > before {
+		t.Errorf("want the notice and the cursor row in at most %d lines:\n%s", before, view)
+	}
+	st, _ = st.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+	if strings.Contains(st.View(), "refused") {
+		t.Error("a new selection keeps the old notice")
+	}
+}
