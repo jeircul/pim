@@ -72,6 +72,37 @@ func TestRenameReplacesTheFavorite(t *testing.T) {
 	}
 }
 
+func TestEditOfRoleOrScopeForgetsTheEligibility(t *testing.T) {
+	fav := state.Favorite{Label: "a", Role: "Reader", Scope: "/subscriptions/my-subscription",
+		EligibilityScope: "my-eligibility-scope", ScheduleID: "my-schedule"}
+	tab, x, backspace := tea.KeyPressMsg{Code: tea.KeyTab}, tea.KeyPressMsg{Code: 'x', Text: "x"}, tea.KeyPressMsg{Code: tea.KeyBackspace}
+	for _, tc := range []struct {
+		name string
+		keys []tea.KeyPressMsg
+		keep bool
+	}{
+		{"role", []tea.KeyPressMsg{tab, x}, false},
+		{"scope", []tea.KeyPressMsg{tab, tab, x}, false},
+		{"label and duration", []tea.KeyPressMsg{x, tab, tab, tab, x}, true},
+		{"role typed and restored", []tea.KeyPressMsg{tab, x, backspace}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := typeText(newTestModel(t, fav), "e")
+			for _, k := range append(tc.keys, tea.KeyPressMsg{Code: tea.KeyEnter}) {
+				m, _ = m.Update(k)
+			}
+			var schedule, scope string
+			if tc.keep {
+				schedule, scope = fav.ScheduleID, fav.EligibilityScope
+			}
+			got := m.store.Favorites()[0]
+			if got.ScheduleID != schedule || got.EligibilityScope != scope {
+				t.Errorf("ScheduleID, EligibilityScope = %q, %q; want %q, %q", got.ScheduleID, got.EligibilityScope, schedule, scope)
+			}
+		})
+	}
+}
+
 func TestEditorNavigation(t *testing.T) {
 	for _, tc := range []struct {
 		name string

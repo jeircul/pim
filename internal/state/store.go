@@ -257,16 +257,23 @@ func (s *Store) UpsertFavorite(f Favorite) {
 }
 
 // ReplaceFavorite replaces the favorite at index i of Favorites with f. It
-// refuses a new label that another favorite has, and then changes nothing.
+// refuses a new label that another favorite has, and then changes nothing. A new
+// role or scope clears ScheduleID and EligibilityScope, because they name the
+// eligibility of the old one.
 func (s *Store) ReplaceFavorite(i int, f Favorite) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if i < 0 || i >= len(s.Config.Favorites) {
 		return fmt.Errorf("replace favorite %d of %d: no such favorite", i, len(s.Config.Favorites))
 	}
-	if f.Label != s.Config.Favorites[i].Label &&
+	old := s.Config.Favorites[i]
+	if f.Label != old.Label &&
 		slices.ContainsFunc(s.Config.Favorites, func(o Favorite) bool { return o.Label == f.Label }) {
 		return fmt.Errorf("label %q is in use by another favorite", f.Label)
+	}
+	if f.Role != old.Role || f.Scope != old.Scope {
+		f.ScheduleID = ""
+		f.EligibilityScope = ""
 	}
 	s.Config.Favorites[i] = f
 	return nil
