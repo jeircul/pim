@@ -101,10 +101,8 @@ client.DeactivateRole(assignment ActiveAssignment, principalID string) (*Schedul
 
 // Client has NO User field — call GetCurrentUser() once at startup.
 // Always call ensureTokens() (internal) before HTTP; tokens are lazy-fetched.
-// Headless activation: resolve.Resolve() returns targets at the named scope only.
-// Scope matching precedence for favorites (TUI):
-// 1. ARM exact match: ScopeIsChildOf(expanded, role.Scope) — fastest, deterministic
-// 2. MG-trust: subscription filter vs MG-scoped role — first match, Azure rejects wrong scope
+// Activation (headless and TUI): resolve.Resolve() returns targets at the named scope only.
+// The TUI passes a nil MGLookup, so several MG candidates return AmbiguousError.
 // Use pim search --output toml to get scope = /subscriptions/<guid> for any role.
 // pim search pipeline:
 // buildSearchHits() returns ([]SearchHit, subRoleMap, error)

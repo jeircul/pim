@@ -1,178 +1,148 @@
 package activate
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeircul/pim/internal/azure"
+	"github.com/jeircul/pim/internal/resolve"
 )
 
+const (
+	guid0 = "00000000-0000-0000-0000-000000000000"
+	sub0  = "/subscriptions/" + guid0
+	mgA   = "/providers/Microsoft.Management/managementGroups/my-mgmt-group"
+	mgB   = "/providers/Microsoft.Management/managementGroups/my-other-mgmt-group"
+)
+
+func eligible(name, scope, display string) azure.Role {
+	return azure.Role{
+		RoleName:              name,
+		RoleDefinitionID:      scope + "/providers/Microsoft.Authorization/roleDefinitions/" + name,
+		Scope:                 scope,
+		ScopeDisplay:          display,
+		EligibilityScheduleID: scope + "/providers/Microsoft.Authorization/roleEligibilitySchedules/" + name,
+	}
+}
+
 func TestAutoAdvance(t *testing.T) {
-	roleA := azure.Role{RoleName: "Contributor", Scope: "/subscriptions/sub-1", ScopeDisplay: "Sub One"}
-	roleB := azure.Role{RoleName: "Contributor", Scope: "/subscriptions/sub-2", ScopeDisplay: "Sub Two"}
-	roleC := azure.Role{RoleName: "Reader", Scope: "/subscriptions/sub-1", ScopeDisplay: "Sub One"}
-	roleD := azure.Role{RoleName: "Contributor", Scope: "/subscriptions/00000000-0000-0000-0000-000000000000", ScopeDisplay: "GUID Sub"}
+	roleA := eligible("Contributor", "/subscriptions/sub-1", "Sub One")
+	roleB := eligible("Contributor", "/subscriptions/sub-2", "Sub Two")
+	roleC := eligible("Reader", "/subscriptions/sub-1", "Sub One")
+	roleD := eligible("Contributor", sub0, "GUID Sub")
+	roleRG := eligible("Contributor", sub0+"/resourceGroups/my-rg", "my-rg")
+	readerA := eligible("Reader", mgA, "My Mgmt Group")
+	readerB := eligible("Reader", mgB, "Other Mgmt Group")
+	readerTwin := readerA
+	readerTwin.EligibilityScheduleID += "-twin"
+	vaultReaderB := eligible("Key Vault Reader", mgB, "Other Mgmt Group")
+	contributorA := eligible("Contributor", mgA, "My Mgmt Group")
 
 	tests := []struct {
-		name        string
-		roles       []azure.Role
-		roleFilter  []string
-		scopeFilter []string
-		scheduleID  string
-		wantNil     bool
-		wantRole    azure.Role
+		name             string
+		roles            []azure.Role
+		roleFilter       []string
+		scopeFilter      []string
+		eligibilityScope string
+		scheduleID       string
+		autoSubmit       bool
+		wantRole         *azure.Role
+		// wantScope is the resolved target. Empty means the user picks the scope.
+		wantScope string
+		// wantErr is the type of the notice, or of the error in an auto-submit run.
+		wantErr error
 	}{
-		{
-			name:    "no roleFilter returns nil",
-			roles:   []azure.Role{roleA},
-			wantNil: true,
-		},
-		{
-			name:       "roleFilter matches exactly one role emits msg",
-			roles:      []azure.Role{roleA, roleC},
-			roleFilter: []string{"Contributor"},
-			wantNil:    false,
-			wantRole:   roleA,
-		},
-		{
-			name:       "roleFilter matches two roles no scopeFilter returns nil",
-			roles:      []azure.Role{roleA, roleB},
-			roleFilter: []string{"Contributor"},
-			wantNil:    true,
-		},
-		{
-			name:        "roleFilter matches two roles scopeFilter matches one by ARM path emits correct role",
-			roles:       []azure.Role{roleA, roleB},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"/subscriptions/sub-1"},
-			wantNil:     false,
-			wantRole:    roleA,
-		},
-		{
-			name:        "roleFilter matches two roles scopeFilter matches one by display name substring emits correct role",
-			roles:       []azure.Role{roleA, roleB},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"Sub Two"},
-			wantNil:     false,
-			wantRole:    roleB,
-		},
-		{
-			name:        "roleFilter matches two roles scopeFilter matches both returns nil",
-			roles:       []azure.Role{roleA, roleB},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"sub"},
-			wantNil:     true,
-		},
-		{
-			name:        "roleFilter matches two roles scopeFilter matches none returns nil",
-			roles:       []azure.Role{roleA, roleB},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"nonexistent"},
-			wantNil:     true,
-		},
-		{
-			name:        "roleFilter matches two roles scopeFilter bare GUID emits correct role",
-			roles:       []azure.Role{roleA, roleD},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"00000000-0000-0000-0000-000000000000"},
-			wantNil:     false,
-			wantRole:    roleD,
-		},
-		{
-			name: "two MG-scoped matches with bare sub GUID returns nil — cannot resolve owning MG without API",
-			roles: []azure.Role{
-				{RoleName: "Contributor", Scope: "/providers/Microsoft.Management/managementGroups/mg-a"},
-				{RoleName: "Contributor", Scope: "/providers/Microsoft.Management/managementGroups/mg-b"},
-			},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"00000000-0000-0000-0000-000000000000"},
-			wantNil:     true,
-		},
-		{
-			name: "exactly one MG-scoped match among several candidates with bare sub GUID trusts the MG candidate",
-			roles: []azure.Role{
-				{RoleName: "Contributor", Scope: "/providers/Microsoft.Management/managementGroups/my-mgmt-group"},
-				{RoleName: "Contributor", Scope: "/subscriptions/11111111-1111-1111-1111-111111111111"},
-			},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"00000000-0000-0000-0000-000000000000"},
-			wantNil:     false,
-			wantRole:    azure.Role{RoleName: "Contributor", Scope: "/providers/Microsoft.Management/managementGroups/my-mgmt-group"},
-		},
-		{
-			name: "one MG-scoped match with bare sub GUID emits the role",
-			roles: []azure.Role{
-				{RoleName: "Contributor", Scope: "/providers/Microsoft.Management/managementGroups/mg-a"},
-				{RoleName: "Reader", Scope: "/providers/Microsoft.Management/managementGroups/mg-b"},
-			},
-			roleFilter:  []string{"Contributor"},
-			scopeFilter: []string{"00000000-0000-0000-0000-000000000000"},
-			wantNil:     false,
-			wantRole:    azure.Role{RoleName: "Contributor", Scope: "/providers/Microsoft.Management/managementGroups/mg-a"},
-		},
-		{
-			name: "scheduleID exact match selects correct role among same-name same-MG duplicates",
-			roles: []azure.Role{
-				{RoleName: "Reader", Scope: "/providers/Microsoft.Management/managementGroups/mg-a", EligibilityScheduleID: "/providers/Microsoft.Management/managementGroups/mg-a/providers/Microsoft.Authorization/roleEligibilitySchedules/aaaaaaaa-0000-0000-0000-000000000000"},
-				{RoleName: "Reader", Scope: "/providers/Microsoft.Management/managementGroups/mg-a", EligibilityScheduleID: "/providers/Microsoft.Management/managementGroups/mg-a/providers/Microsoft.Authorization/roleEligibilitySchedules/bbbbbbbb-0000-0000-0000-000000000000"},
-			},
-			roleFilter:  []string{"Reader"},
-			scopeFilter: []string{"/subscriptions/00000000-0000-0000-0000-000000000000"},
-			scheduleID:  "/providers/Microsoft.Management/managementGroups/mg-a/providers/Microsoft.Authorization/roleEligibilitySchedules/bbbbbbbb-0000-0000-0000-000000000000",
-			wantNil:     false,
-			wantRole:    azure.Role{RoleName: "Reader", Scope: "/providers/Microsoft.Management/managementGroups/mg-a", EligibilityScheduleID: "/providers/Microsoft.Management/managementGroups/mg-a/providers/Microsoft.Authorization/roleEligibilitySchedules/bbbbbbbb-0000-0000-0000-000000000000"},
-		},
-		{
-			name: "scheduleID not found falls through to heuristic single-match",
-			roles: []azure.Role{
-				{RoleName: "Reader", Scope: "/providers/Microsoft.Management/managementGroups/mg-a", EligibilityScheduleID: "/providers/Microsoft.Management/managementGroups/mg-a/providers/Microsoft.Authorization/roleEligibilitySchedules/aaaaaaaa-0000-0000-0000-000000000000"},
-			},
-			roleFilter:  []string{"Reader"},
-			scopeFilter: []string{"/subscriptions/00000000-0000-0000-0000-000000000000"},
-			scheduleID:  "/providers/Microsoft.Management/managementGroups/mg-a/providers/Microsoft.Authorization/roleEligibilitySchedules/cccccccc-0000-0000-0000-000000000000",
-			// scheduleID not found → falls through to roleFilter heuristic → single match emits
-			wantNil:  false,
-			wantRole: azure.Role{RoleName: "Reader", Scope: "/providers/Microsoft.Management/managementGroups/mg-a"},
-		},
+		{name: "no filters", roles: []azure.Role{roleA}},
+		{name: "single role without scope", roles: []azure.Role{roleA, roleC}, roleFilter: []string{"Contributor"}, wantRole: &roleA},
+		{name: "two roles without scope", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"}},
+		{name: "schedule ID without scope", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"},
+			scheduleID: roleB.EligibilityScheduleID, wantRole: &roleB},
+		{name: "resource group role without scope", roles: []azure.Role{roleRG}, roleFilter: []string{"Contributor"}, wantRole: &roleRG},
+		{name: "auto-submit never picks an unnamed resource group", roles: []azure.Role{roleRG}, roleFilter: []string{"Contributor"}, autoSubmit: true},
+		{name: "ARM path", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{"/subscriptions/sub-1"}, wantRole: &roleA, wantScope: roleA.Scope},
+		{name: "exact display name", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{"sub two"}, wantRole: &roleB, wantScope: roleB.Scope},
+		{name: "substring of one display name", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{"two"}, wantErr: &resolve.NotExactError{}},
+		{name: "substring of both display names", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{"sub"}, wantErr: &resolve.NotExactError{}},
+		{name: "scope that matches nothing", roles: []azure.Role{roleA, roleB}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{"nonexistent"}, wantErr: &resolve.NoMatchError{}},
+		{name: "scope without role leaves the pick to the user", roles: []azure.Role{roleA}, scopeFilter: []string{"/subscriptions/sub-1"}},
+		{name: "auto-submit scope without role", roles: []azure.Role{roleA}, scopeFilter: []string{"/subscriptions/sub-1"},
+			autoSubmit: true, wantErr: &resolve.RoleRequiredError{}},
+		{name: "bare GUID", roles: []azure.Role{roleA, roleD}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{guid0}, wantRole: &roleD, wantScope: sub0},
+		{name: "two management groups", roles: []azure.Role{readerA, readerB}, roleFilter: []string{"Reader"},
+			scopeFilter: []string{guid0}, wantErr: &resolve.AmbiguousError{}},
+		{name: "eligibility scope tells two management groups apart", roles: []azure.Role{readerA, readerB}, roleFilter: []string{"Reader"},
+			scopeFilter: []string{guid0}, eligibilityScope: mgB, wantRole: &readerB, wantScope: sub0},
+		{name: "schedule ID wins over eligibility scope", roles: []azure.Role{readerA, readerB}, roleFilter: []string{"Reader"},
+			scopeFilter: []string{guid0}, eligibilityScope: mgB, scheduleID: readerA.EligibilityScheduleID, wantRole: &readerA, wantScope: sub0},
+		{name: "eligibility scope never swaps the role for a partial name", roles: []azure.Role{readerA, vaultReaderB}, roleFilter: []string{"Reader"},
+			scopeFilter: []string{guid0}, eligibilityScope: mgB, wantRole: &readerA, wantScope: sub0},
+		{name: "single management group is trusted", roles: []azure.Role{contributorA, roleA, readerB}, roleFilter: []string{"Contributor"},
+			scopeFilter: []string{guid0}, wantRole: &contributorA, wantScope: sub0},
+		{name: "schedule ID tells twins apart", roles: []azure.Role{readerA, readerTwin}, roleFilter: []string{"Reader"},
+			scopeFilter: []string{sub0}, scheduleID: readerTwin.EligibilityScheduleID, wantRole: &readerTwin, wantScope: sub0},
+		{name: "unknown schedule ID falls back to the role", roles: []azure.Role{readerA}, roleFilter: []string{"Reader"},
+			scopeFilter: []string{sub0}, scheduleID: "gone", wantRole: &readerA, wantScope: sub0},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			visible := make([]int, len(tc.roles))
-			for i := range tc.roles {
-				visible[i] = i
-			}
 			m := &RoleList{
-				roles:       tc.roles,
-				visible:     visible,
-				roleFilter:  tc.roleFilter,
-				scopeFilter: tc.scopeFilter,
-				scheduleID:  tc.scheduleID,
+				roles:            tc.roles,
+				roleFilter:       tc.roleFilter,
+				scopeFilter:      tc.scopeFilter,
+				eligibilityScope: tc.eligibilityScope,
+				scheduleID:       tc.scheduleID,
+				autoSubmit:       tc.autoSubmit,
 			}
-			cmd := m.autoAdvance()
-			if tc.wantNil {
-				if cmd != nil {
-					t.Errorf("expected nil cmd, got non-nil")
+			m.applyFilter()
+
+			var role *azure.Role
+			var scope string
+			if cmd := m.autoAdvance(); cmd != nil {
+				switch msg := cmd().(type) {
+				case RoleListDoneMsg:
+					role = &msg.Selected[0]
+				case RoleListResolvedMsg:
+					if len(msg.Targets) != 1 {
+						t.Fatalf("got %d targets, want 1", len(msg.Targets))
+					}
+					role, scope = &msg.Targets[0].Role, msg.Targets[0].Scope
+				case WizardFailedMsg:
+					if !tc.autoSubmit {
+						t.Errorf("WizardFailedMsg without auto-submit: %v", msg.Err)
+					}
 				}
-				return
 			}
-			if cmd == nil {
-				t.Fatalf("expected non-nil cmd, got nil")
+			if !reflect.DeepEqual(role, tc.wantRole) || scope != tc.wantScope {
+				t.Errorf("got %+v at %q, want %+v at %q", role, scope, tc.wantRole, tc.wantScope)
 			}
-			msg := cmd()
-			done, ok := msg.(RoleListDoneMsg)
-			if !ok {
-				t.Fatalf("expected RoleListDoneMsg, got %T", msg)
+			if got := errors.Join(m.notice, m.err); (got == nil) != (tc.wantErr == nil) {
+				t.Fatalf("error = %v, want type %T", got, tc.wantErr)
 			}
-			if len(done.Selected) != 1 {
-				t.Fatalf("expected 1 selected role, got %d", len(done.Selected))
+			shown := m.notice
+			if tc.autoSubmit {
+				shown = m.err
 			}
-			got := done.Selected[0]
-			if got.RoleName != tc.wantRole.RoleName || got.Scope != tc.wantRole.Scope ||
-				(tc.wantRole.EligibilityScheduleID != "" && got.EligibilityScheduleID != tc.wantRole.EligibilityScheduleID) {
-				t.Errorf("selected role = {%s %s %s}, want {%s %s %s}",
-					got.RoleName, got.Scope, got.EligibilityScheduleID,
-					tc.wantRole.RoleName, tc.wantRole.Scope, tc.wantRole.EligibilityScheduleID)
+			if reflect.TypeOf(shown) != reflect.TypeOf(tc.wantErr) {
+				t.Errorf("error = %#v, want type %T", shown, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestActiveKeyIgnoresDefinitionPrefix(t *testing.T) {
+	const def = "/providers/Microsoft.Authorization/roleDefinitions/" + guid0
+	if activeKey(sub0+def, sub0) != activeKey(def, sub0+"/") {
+		t.Error("the same role at the same scope has two keys")
+	}
+	if activeKey(def, sub0) == activeKey(def, sub0+"/resourceGroups/my-rg") {
+		t.Error("two scopes share one key")
 	}
 }

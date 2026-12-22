@@ -73,7 +73,7 @@ Flags pre-fill wizard fields and skip steps when enough information is provided:
 # Pre-filter the role list
 pim activate --role Reader
 
-# Jump straight to options step — scope matched by display name substring
+# Jump straight to options step — exact display name of a scope you are eligible at
 pim activate --role Reader --scope my-subscription
 
 # Bare subscription GUID expands to /subscriptions/<guid>
@@ -147,7 +147,14 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 
 **`--scope` in `pim deactivate --headless`**: a subscription GUID or an ARM path matches active assignments at or under that path. A management group ID or path matches only assignments at that management group, not at the subscriptions in it. A path that names no subscription or management group, such as `/subscriptions`, matches nothing. Otherwise pim matches display names, by the same rule as `--role`.
 
-**`--scope` in the TUI**: a display-name substring still pre-filters the wizard. Check the scope on the confirm step. `--yes` submits without waiting there, so pass a subscription GUID with it. In the TUI, a resource group path can still activate at its subscription.
+**`--role` and `--scope` in the TUI**: a `--scope` value names a scope by the same table, and the wizard then skips to the options step with that scope as the target.
+
+- A partial `--scope` name filters the role list and shows a notice. You pick the role, then the scope in the scope tree.
+- A `--scope` that no role covers shows a notice, and the wizard goes no further with that scope.
+- If several management groups grant the role, pick one in the list. The target stays the subscription you named.
+- With `--yes`, a `--scope` that the headless rules refuse shows an error, and nothing activates. A dashboard shortcut (1-9) shows the same error on the dashboard.
+- A favorite or recent entry uses its own role and scope, not `--role` and `--scope`.
+- The 403 exception above also applies in the TUI. A resource group that you pick in the scope tree can still activate at its subscription.
 
 ## 🐚 Shell completions
 

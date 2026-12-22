@@ -78,33 +78,6 @@ func TestExpandScopeFilter(t *testing.T) {
 	}
 }
 
-func TestScopeMatchesBareGUID(t *testing.T) {
-	scope := "/subscriptions/00000000-0000-0000-0000-000000000000"
-	display := "My Subscription"
-
-	if !ScopeMatches("00000000-0000-0000-0000-000000000000", scope, display) {
-		t.Error("ScopeMatches: bare GUID should match subscription scope")
-	}
-	if !ScopeMatches(scope, scope, display) {
-		t.Error("ScopeMatches: ARM path should match itself")
-	}
-	if ScopeMatches("00000000-0000-0000-0000-000000000000", "/subscriptions/other-guid", "Other") {
-		t.Error("ScopeMatches: bare GUID should not match different subscription")
-	}
-}
-
-func TestScopeMatchesBareMGName(t *testing.T) {
-	scope := "/providers/Microsoft.Management/managementGroups/example-mg"
-	display := "example-mg"
-
-	if !ScopeMatches("example-mg", scope, display) {
-		t.Error("ScopeMatches: bare MG name should match MG scope")
-	}
-	if ScopeMatches("OtherMG", scope, display) {
-		t.Error("ScopeMatches: bare MG name should not match different MG scope")
-	}
-}
-
 func TestValidateScope(t *testing.T) {
 	tests := []struct {
 		name  string

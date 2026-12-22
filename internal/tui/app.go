@@ -179,6 +179,14 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.exitSummary, m.exitErr = buildActivationSummary(msg.Results)
 		return m, tea.Quit
 
+	case activate.WizardFailedMsg:
+		if m.favoritePending {
+			m.favoritePending = false
+			m.dashboardModel.SetNotice(fmt.Sprintf("favorite not activated: %v", msg.Err), true)
+			m.screen = ScreenDashboard
+		}
+		return m, nil
+
 	case activate.WizardCancelMsg:
 		if m.favoritePending {
 			m.dashboardModel.SetNotice("activation cancelled — verify role/scope in favorites (f)", true)
@@ -321,8 +329,22 @@ func (m *AppModel) startWizard(fav *state.Favorite, autoSubmit bool) tea.Cmd {
 		m.exitErr = errors.New("principal ID unavailable")
 		return tea.Quit
 	}
+	deps := m.wizardDeps(fav)
+	if autoSubmit {
+		deps.AutoSubmit = true
+		deps.Silent = true
+		m.favoritePending = true
+	}
+
+	m.wizardModel = activate.New(m.theme, m.keys, deps).WithSize(m.width, m.height)
+	m.screen = ScreenActivate
+	return m.wizardModel.Init()
+}
+
+// wizardDeps merges the CLI flags with fav, which may be nil. The role and scope
+// of fav replace --role and --scope, so an entry activates only what it records.
+func (m *AppModel) wizardDeps(fav *state.Favorite) activate.Deps {
 	cfg := m.a.Config
-	principalID := m.principalID
 	client := m.a.Client
 	ctx := m.ctx
 
@@ -332,9 +354,9 @@ func (m *AppModel) startWizard(fav *state.Favorite, autoSubmit bool) tea.Cmd {
 
 	if fav != nil {
 		if fav.Role != "" {
-			roleFilter = append([]string{fav.Role}, roleFilter...)
+			roleFilter = []string{fav.Role}
 		}
-		if fav.Scope != "" && len(scopeFilter) == 0 {
+		if fav.Scope != "" {
 			scopeFilter = []string{fav.Scope}
 		}
 		if fav.Duration != "" && timeStr == "" {
@@ -343,7 +365,7 @@ func (m *AppModel) startWizard(fav *state.Favorite, autoSubmit bool) tea.Cmd {
 	}
 
 	deps := activate.Deps{
-		PrincipalID: principalID,
+		PrincipalID: m.principalID,
 		RoleFilter:  roleFilter,
 		ScopeFilter: scopeFilter,
 		TimeStr:     timeStr,
@@ -393,15 +415,7 @@ func (m *AppModel) startWizard(fav *state.Favorite, autoSubmit bool) tea.Cmd {
 	if fav != nil && fav.ScheduleID != "" {
 		deps.ScheduleID = fav.ScheduleID
 	}
-	if autoSubmit {
-		deps.AutoSubmit = true
-		deps.Silent = true
-		m.favoritePending = true
-	}
-
-	m.wizardModel = activate.New(m.theme, m.keys, deps).WithSize(m.width, m.height)
-	m.screen = ScreenActivate
-	return m.wizardModel.Init()
+	return deps
 }
 
 // startDeactivate constructs the deactivation model and switches to that screen.

@@ -44,14 +44,13 @@ type Wizard struct {
     options   Options
     confirm   Confirm
 
-    selectedRoles []azure.Role
+    treeRoles     []azure.Role
     scopeQueue    []azure.Role
     items         []activationItem
-    scopeVisited  bool
 }
 ```
 
-One sub-model field per step. Accumulation state (`selectedRoles`, `scopeQueue`, `items`) lives on the root, not on sub-models.
+One sub-model field per step. Accumulation state (`treeRoles`, `scopeQueue`, `items`) lives on the root, not on sub-models.
 
 ### Deps struct
 
@@ -81,7 +80,7 @@ The caller (app layer) closes over `context.Context` inside each func — the wi
 ```go
 func New(theme styles.Theme, keys styles.KeyMap, deps Deps) Wizard {
     w := Wizard{theme: theme, keys: keys, deps: deps}
-    w.roleList = NewRoleList(theme, keys, deps.LoadActive, deps.RoleFilter, deps.ScopeFilter, deps.LoadRoles)
+    w.roleList = NewRoleList(theme, keys, deps.LoadActive, deps.RoleFilter, deps.ScopeFilter, deps.LoadRoles, deps.EligibilityScope, deps.ScheduleID, deps.AutoSubmit)
     return w
 }
 
@@ -287,32 +286,32 @@ case ScopeTreeDoneMsg:
 
 ## 6. Back-navigation that rebuilds state
 
-Going back from `stepOptions` to `stepScopeTree` must re-derive `scopeQueue` from `selectedRoles`.
-Do not cache the queue from the forward pass — it was consumed.
+Going back from `stepOptions` to `stepScopeTree` must rebuild `scopeQueue` from `treeRoles`.
+The forward pass consumed the queue.
 
 ```go
+case stepScopeTree:
+    w.step = stepRoleList
+    return w, nil
 case stepOptions:
-    if w.scopeVisited {
+    if len(w.treeRoles) > 0 {
         w.items = nil
-        var treeRoles []azure.Role
-        for _, r := range w.selectedRoles {
-            switch r.ScopeKind() {
-            case azure.ScopeManagementGroup, azure.ScopeSubscription:
-                if w.scopeOverride(r) == "" {
-                    treeRoles = append(treeRoles, r)
-                }
-            }
-        }
-        w.scopeQueue = treeRoles
+        w.scopeQueue = w.treeRoles
         w.step = stepScopeTree
         return w, w.scopeTree.Init()
     }
     w.step = stepRoleList
-    return w, w.roleList.Init()
+    return w, nil
 ```
 
-`selectedRoles` is the canonical state. `scopeQueue` and `items` are always derived from it.
-`scopeVisited` tracks whether the scope tree was shown this run so back-nav routes correctly.
+`treeRoles` holds the roles that went to the scope tree. It is empty when the filters
+resolved the targets, so back-nav then goes to the role list.
+
+Every message that leaves the role list (`RoleListDoneMsg`, `RoleListResolvedMsg`) resets
+`treeRoles` and `items`. Else a second pick adds a target to the first one.
+
+Do not call `roleList.Init()` on the way back. It reloads the roles, `autoAdvance` fires again,
+and the user never sees the list.
 
 ---
 
@@ -419,7 +418,7 @@ case activate.WizardCancelMsg:
     return m, nil
 ```
 
-**Clear `favoritePending` on both `WizardDoneMsg` and `WizardCancelMsg`.** If you only clear it
+**Clear `favoritePending` on `WizardDoneMsg`, `WizardFailedMsg` and `WizardCancelMsg`.** If you only clear it
 on done, a cancelled favorite activation leaves the flag set and the next manual activation
 incorrectly returns to the dashboard instead of quitting.
 
@@ -427,43 +426,35 @@ incorrectly returns to the dashboard instead of quitting.
 
 ## autoAdvance — programmatic step-skip with resolution ladder
 
-`autoAdvance` (`internal/tui/activate/rolelist.go`) fires automatically after roles
-load when `roleFilter` or `scheduleID` is set. It resolves which role to select
-without user interaction.
+`autoAdvance` (`internal/tui/activate/rolelist.go`) fires after roles load.
 
-**Resolution order (highest priority first):**
+**With scope filters** it calls `resolve.Resolve` with a nil MG lookup. Role precedence:
 
-1. **Exact `schedule_id`** — if `m.scheduleID != ""`, scans `m.roles` (full list,
-   not just visible) for `EqualFold(r.EligibilityScheduleID, m.scheduleID)`. Emits
-   that role and bypasses all further logic. Zero heuristics.
+1. **Exact `schedule_id`**
+2. **Exact role name at `eligibility_scope`**
+3. **Role name over all roles**
 
-2. **Exact `eligibility_scope`** — if `m.eligibilityScope != ""`, pre-filters matches
-   by `EqualFold(r.Scope, m.eligibilityScope)`. If exactly 1 survives, emits it.
+| Result | Outcome |
+|--------|---------|
+| Targets | `RoleListResolvedMsg`: the wizard goes to options or confirm |
+| Typed error, `AutoSubmit` | Error state plus `WizardFailedMsg`. Nothing activates and Enter is inert |
+| Typed error, interactive | Notice line. The list keeps the roles a manual pick can take further |
 
-3. **Scope child-of narrowing** — `ScopeMatches` / `ScopeIsChildOf` against
-   `scopeFilter`. If exactly 1 match survives narrowing, emits it.
+A manual pick resolves that role alone. A partial or blank scope name then opens the
+scope tree, where the user selects the scope.
 
-4. **Single-MG-candidate trust** — if the scope filter is a bare subscription GUID
-   and exactly 1 of the name-matches is MG-scoped: trust it. `scopeOverride`
-   in `wizard.go` then pins the subscription as `targetScope`. Count the MG-scoped
-   matches; do not test the total match count, which is already >1 at this point.
+**Without scope filters** it selects the `schedule_id` match, or the only role with the exact
+name, and opens the scope tree.
 
-5. **Fall through → `return nil`** — the safe default. The role list renders for
-   manual selection. This is correct for ambiguous cases (2+ same-named MG roles,
-   no `schedule_id` set).
-
-**Key rule:** `return nil` from `autoAdvance` is the safe default, not a failure.
-Never pick `matches[0]` when multiple MG-scoped candidates exist without a
-discriminating key (`schedule_id` or `eligibility_scope`).
+**Key rule:** the target is the scope the user named or picked. Never fall back to `role.Scope`.
 
 **Coupling rule:** `AutoSubmit=true` from a background trigger (dashboard 1–9 shortcut,
 recent re-activation) must always also set `Silent=true`. `Silent` suppresses the role
 list render while `autoAdvance` resolves asynchronously, preventing a flash/blank-screen.
 `--yes` (user-facing) sets `AutoSubmit` without `Silent` — the user is watching.
 
-**Non-determinism guard:** `autoAdvance` selection depends on `m.roles` order.
-`GetEligibleRoles` sorts by `(Scope, RoleName)` before returning — this sort is
-load-bearing. Do not remove it or add pre-selection logic that assumes arbitrary order.
+**Determinism:** `resolve.Resolve` does not depend on role order, and `autoSelect` needs a
+unique match. Never pick `matches[0]` from several candidates.
 
 ---
 

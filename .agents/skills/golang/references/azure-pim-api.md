@@ -49,9 +49,9 @@ calling user's eligibilities only.
 - `properties.scope` → stored as `Role.Scope`
 - `properties.roleDefinitionId` → stored as `Role.RoleDefinitionID` — full scope-prefixed path, pass verbatim
 
-> **Load-bearing sort:** `GetEligibleRoles` returns roles sorted by `(Scope, RoleName)`
-> (`internal/azure/roles.go`). This sort is required for `autoAdvance` determinism —
-> do not remove it. Selection logic in `rolelist.go` depends on stable order.
+> **Stable sort:** `GetEligibleRoles` returns roles sorted by `(Scope, RoleName)`
+> (`internal/azure/roles.go`). The TUI role list shows this order — do not
+> remove it. `internal/resolve` does not depend on it.
 
 ---
 
