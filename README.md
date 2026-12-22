@@ -131,7 +131,7 @@ A request that Azure denies, cancels or fails exits `1`. After an activation, pi
 
 ## 🚩 Flags
 
-pim ignores a flag that the command does not use. It refuses a flag marked "only" on any other command.
+pim checks the values of `--time` and `--output` on every command, then ignores a flag that the command does not use. It refuses a flag marked "only" on any other command.
 
 | Flag | Used by | Meaning |
 |---|---|---|
