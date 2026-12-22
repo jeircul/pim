@@ -204,3 +204,19 @@ func TestBackFromOptionsReopensTheScopeTree(t *testing.T) {
 		run.send(tea.KeyPressMsg{Code: tea.KeyEscape})
 	}
 }
+
+func TestBackAfterSubmitKeepsTheConfirmStep(t *testing.T) {
+	deps := submitDeps("Reader", sub0)
+	deps.AutoSubmit = false
+	run := startWizard(t, deps, eligible("Reader", sub0, "my-subscription"))
+	w, submit := run.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if submit == nil {
+		t.Fatal("Enter on the confirm step submits nothing")
+	}
+	for _, msg := range []tea.Msg{tea.KeyPressMsg{Code: tea.KeyEscape}, tea.KeyPressMsg{Code: 'q', Text: "q"}, autoConfirmMsg{}} {
+		var cmd tea.Cmd
+		if w, cmd = w.Update(msg); w.step != stepConfirm || cmd != nil {
+			t.Fatalf("after %v: step = %d, sends a command = %v; want the confirm step and no command", msg, w.step, cmd != nil)
+		}
+	}
+}

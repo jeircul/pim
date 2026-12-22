@@ -207,7 +207,8 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 	return w, cmd
 }
 
-// handleBack navigates one step back or cancels the wizard.
+// handleBack navigates one step back or cancels the wizard. It does nothing
+// after submission, because leaving would drop the results and allow a second submit.
 func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 	switch w.step {
 	case stepRoleList:
@@ -225,6 +226,9 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 		w.step = stepRoleList
 		return w, nil
 	case stepConfirm:
+		if w.confirm.submitted {
+			return w, nil
+		}
 		w.step = stepOptions
 		return w, w.options.Init()
 	}
@@ -233,7 +237,7 @@ func (w Wizard) handleBack() (Wizard, tea.Cmd) {
 
 // handleAutoConfirm executes the --yes submission on the confirm step.
 func (w Wizard) handleAutoConfirm() (Wizard, tea.Cmd) {
-	if w.step != stepConfirm {
+	if w.step != stepConfirm || w.confirm.submitted {
 		return w, nil
 	}
 	w.confirm.submitted = true
