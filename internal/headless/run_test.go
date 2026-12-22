@@ -627,6 +627,9 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 				}
 				return
 			}
+			if strings.Contains(stderr, azure.RefreshHint) {
+				t.Errorf("stderr = %q, want no refresh hint after a refusal", stderr)
+			}
 			var widen *azure.WidenRequiredError
 			if !errors.As(err, &widen) || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("error = %v, want a WidenRequiredError with %q", err, tc.wantErr)

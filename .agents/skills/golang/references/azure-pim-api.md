@@ -183,7 +183,7 @@ not returned. Always use the tenant-wide `roleEligibilitySchedules?$filter=asTar
 and pass the resulting `id` through unchanged.
 
 > **Limitation**: Azure refuses activation at an RG when the user lacks
-> `resourceGroups/read` there. An active `Reader` on the subscription gives that access. The client
+> `resourceGroups/read` there. In one live test, an active `Reader` on the subscription was enough. The client
 > returns `*WidenRequiredError` and never changes the scope. See section 8.
 
 ---

@@ -118,13 +118,13 @@ Exit code `0` on success, `1` on error, `130` on user cancel (Ctrl-C).
 | Line starts with | Meaning |
 |---|---|
 | `Activated` | the role is active |
-| `Requested, not active yet` | Azure is still activating the role |
+| `Requested, not active yet` | Azure is still processing the request |
 | `Requested, awaiting approval` | an approver must accept the request first |
 | `Already active, no change` | the role was active before; its end time did not change |
 | `Already requested, no change` | an earlier request is still open |
 | `Requested, unknown Azure status "..."` | Azure accepted the request with a status that pim does not know |
 
-A request that Azure denies, cancels or fails exits `1`. After an activation, pim prints a reminder to stderr: run `az account list --refresh` if the `az` CLI does not show the new access. It can take a few minutes.
+A request that Azure denies, cancels or fails exits `1`. After an activation, pim reminds you (headless on stderr, the TUI in its summary) to run `az account list --refresh` if the `az` CLI does not show the new access. It can take a few minutes.
 
 ### 🔍 pim search
 

@@ -16,7 +16,7 @@ const (
 	OutcomeOther OutcomeKind = iota
 	// OutcomeActivated means the role is active.
 	OutcomeActivated
-	// OutcomePending means Azure is still activating the role and needs no approval.
+	// OutcomePending means Azure is still processing the request.
 	OutcomePending
 	// OutcomePendingApproval means the role stays inactive until an approver accepts.
 	OutcomePendingApproval
