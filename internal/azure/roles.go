@@ -8,13 +8,15 @@ import (
 	"sort"
 )
 
-// GetEligibleRoles fetches all eligible PIM roles for the current user, following pagination.
+// GetEligibleRoles fetches the PIM roles the current user can activate now,
+// following pagination. It lists schedule instances, because schedules also
+// include eligibilities that start in the future.
 func (c *Client) GetEligibleRoles(ctx context.Context) ([]Role, error) {
 	tok, err := c.armToken(ctx)
 	if err != nil {
 		return nil, err
 	}
-	reqURL := fmt.Sprintf("%s/providers/Microsoft.Authorization/roleEligibilitySchedules?api-version=%s&$filter=asTarget()",
+	reqURL := fmt.Sprintf("%s/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version=%s&$filter=asTarget()",
 		armEndpoint, apiVersion)
 
 	var roles []Role
@@ -26,11 +28,11 @@ func (c *Client) GetEligibleRoles(ctx context.Context) ([]Role, error) {
 
 		var result struct {
 			Value []struct {
-				ID         string `json:"id"`
 				Properties struct {
-					Scope            string `json:"scope"`
-					RoleDefinitionID string `json:"roleDefinitionId"`
-					ExpandedProps    struct {
+					Scope                 string `json:"scope"`
+					RoleDefinitionID      string `json:"roleDefinitionId"`
+					EligibilityScheduleID string `json:"roleEligibilityScheduleId"`
+					ExpandedProps         struct {
 						Scope struct {
 							DisplayName string `json:"displayName"`
 						} `json:"scope"`
@@ -54,7 +56,7 @@ func (c *Client) GetEligibleRoles(ctx context.Context) ([]Role, error) {
 				ScopeDisplay:          DefaultScopeDisplay(item.Properties.Scope, item.Properties.ExpandedProps.Scope.DisplayName),
 				RoleName:              item.Properties.ExpandedProps.RoleDefinition.DisplayName,
 				RoleDefinitionID:      item.Properties.RoleDefinitionID,
-				EligibilityScheduleID: item.ID,
+				EligibilityScheduleID: item.Properties.EligibilityScheduleID,
 			})
 		}
 		reqURL = result.NextLink

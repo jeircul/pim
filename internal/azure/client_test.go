@@ -189,6 +189,39 @@ func TestPaginationRefusesForeignNextLink(t *testing.T) {
 	}
 }
 
+func TestGetEligibleRolesListsInstancesAndKeepsTheScheduleID(t *testing.T) {
+	const (
+		sub      = "/subscriptions/00000000-0000-0000-0000-000000000000"
+		provider = sub + "/providers/Microsoft.Authorization/"
+		schedule = provider + "roleEligibilitySchedules/00000000-0000-0000-0000-000000000001"
+	)
+	var paths []string
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		_, _ = io.WriteString(w, `{"value":[{
+			"id":"`+provider+`roleEligibilityScheduleInstances/00000000-0000-0000-0000-000000000002",
+			"properties":{
+				"scope":"`+sub+`",
+				"roleDefinitionId":"my-role-definition",
+				"roleEligibilityScheduleId":"`+schedule+`",
+				"expandedProperties":{"scope":{"displayName":"my-subscription"},"roleDefinition":{"displayName":"Reader"}}}}]}`)
+	}))
+	roles, err := c.GetEligibleRoles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/providers/Microsoft.Authorization/roleEligibilityScheduleInstances"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %q, want %q", paths, want)
+	}
+	want := []Role{{
+		Scope: sub, ScopeDisplay: "my-subscription", RoleName: "Reader",
+		RoleDefinitionID: "my-role-definition", EligibilityScheduleID: schedule,
+	}}
+	if !slices.Equal(roles, want) {
+		t.Errorf("roles = %+v, want %+v", roles, want)
+	}
+}
+
 func TestActivateRoleRejectsCraftedScope(t *testing.T) {
 	var hits atomic.Int32
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

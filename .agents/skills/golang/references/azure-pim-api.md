@@ -7,7 +7,7 @@ role-schedule endpoints: **`2020-10-01`**.
 
 | Purpose | Method | Path |
 |---|---|---|
-| Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilitySchedules` |
+| Fetch eligible roles | GET | `/providers/Microsoft.Authorization/roleEligibilityScheduleInstances` |
 | Fetch active assignments | GET | `/providers/Microsoft.Authorization/roleAssignmentScheduleInstances` |
 | Activate / deactivate | PUT | `{scope}/providers/Microsoft.Authorization/roleAssignmentScheduleRequests/{uuid}` |
 | List eligible child resources | GET | `{mgScope}/providers/Microsoft.Authorization/eligibleChildResources?$getAllChildren=true` |
@@ -18,7 +18,7 @@ role-schedule endpoints: **`2020-10-01`**.
 ## 1. Fetch eligible roles
 
 ```
-GET https://management.azure.com/providers/Microsoft.Authorization/roleEligibilitySchedules
+GET https://management.azure.com/providers/Microsoft.Authorization/roleEligibilityScheduleInstances
     ?api-version=2020-10-01
     &$filter=asTarget()
 ```
@@ -26,13 +26,18 @@ GET https://management.azure.com/providers/Microsoft.Authorization/roleEligibili
 No `{scope}` prefix — this is a **tenant-wide** call. `asTarget()` filters to the
 calling user's eligibilities only.
 
+Use the instances, not `roleEligibilitySchedules`: an instance is active now, and the schedule list
+also includes eligibilities that start in the future. A live check on 2026-12-22 found the same set
+of schedule IDs in both lists, so a stored `schedule_id` still matches.
+
 ### Key response fields
 
 ```json
 {
   "value": [{
-    "id": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleEligibilitySchedules/{guid}",
+    "id": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleEligibilityScheduleInstances/{guid}",
     "properties": {
+      "roleEligibilityScheduleId": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleEligibilitySchedules/{guid}",
       "scope": "/providers/Microsoft.Management/managementGroups/{mgID}",
       "roleDefinitionId": "/providers/Microsoft.Management/managementGroups/{mgID}/providers/Microsoft.Authorization/roleDefinitions/{guid}",
       "expandedProperties": {
@@ -44,7 +49,7 @@ calling user's eligibilities only.
 }
 ```
 
-- `id` → stored as `Role.EligibilityScheduleID` — **full ARM resource path**, never strip
+- `properties.roleEligibilityScheduleId` → stored as `Role.EligibilityScheduleID` — **full ARM resource path**, never strip. The `id` names the instance, not the schedule: never link it
 - `properties.scope` → stored as `Role.Scope`
 - `properties.roleDefinitionId` → stored as `Role.RoleDefinitionID` — full scope-prefixed path, pass verbatim
 
@@ -167,7 +172,7 @@ A user with eligibility at a **management group** can activate at a narrower chi
 - Keep `roleDefinitionId` = `role.RoleDefinitionID` verbatim from the eligibility response.
 
 **Critical rule:** `linkedRoleEligibilityScheduleId` must always be the **full ARM resource
-path** as returned by the `roleEligibilitySchedules` API. Stripping it to a bare GUID causes
+path** from `properties.roleEligibilityScheduleId`. Stripping it to a bare GUID causes
 HTTP 400 or HTTP 403 at the child scope.
 
 > **Canonical key:** `linkedRoleEligibilityScheduleId` (`Role.EligibilityScheduleID`) is
@@ -179,8 +184,8 @@ HTTP 400 or HTTP 403 at the child scope.
 
 `roleEligibilityScheduleInstances?$filter=asTarget()` at an RG or subscription scope returns
 **only eligibilities defined directly at that scope** — inherited MG-level eligibilities are
-not returned. Always use the tenant-wide `roleEligibilitySchedules?$filter=asTarget()` call
-and pass the resulting `id` through unchanged.
+not returned. Always use the tenant-wide `roleEligibilityScheduleInstances?$filter=asTarget()` call
+and pass the resulting `roleEligibilityScheduleId` through unchanged.
 
 > **Limitation**: Azure refuses activation at an RG when the user lacks
 > `resourceGroups/read` there. In one live test, an active `Reader` on the subscription was enough. The client
