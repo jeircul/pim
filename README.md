@@ -33,6 +33,22 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 Both scripts verify the downloaded archive against `pim_checksums.txt` before
 installing it, and refuse to install on a mismatch.
 
+### ⬆️ Update
+
+```sh
+pim update           # replace this binary with the latest stable release
+pim update --check   # print the newest release, change nothing
+pim update --pre     # include pre-releases
+```
+
+- pim checks the archive against `pim_checksums.txt`, and changes nothing on a mismatch.
+- When `cosign` is on `PATH` and runs, pim also checks the signature. A failed check stops the update. Without cosign, pim prints a note and continues.
+- pim never replaces a build with an older release. A pre-release such as `vX.Y.Z-dev.N-gSHA` is newer than `vX.Y.Z`.
+- On Windows, the previous binary stays as `pim.exe.old` until the next `pim update`.
+- A build from source does not update itself. Use the install script.
+- GitHub limits anonymous requests per IP address. If pim reports the limit, wait or use the install script.
+- Versions up to `v0.10.0` do not have `pim update`. Run the install script once.
+
 ### 🔏 Verify a release yourself
 
 Releases are signed with [cosign](https://github.com/sigstore/cosign) keyless
@@ -52,6 +68,8 @@ cosign verify-blob pim_checksums.txt \
 sha256sum -c pim_checksums.txt --ignore-missing
 ```
 
+`pim update` runs this check for the exact release tag when `cosign` is on `PATH`.
+
 ## 🚀 Quick start
 
 ```sh
@@ -62,6 +80,7 @@ pim status                   # view active and eligible roles
 pim status --headless        # print active roles only
 pim search my-subscription   # find eligible subscriptions matching "my-subscription"
 pim search 00000000-...      # find by subscription GUID
+pim update                   # update pim to the latest stable release
 pim --version                # print version
 pim help                     # print every command and flag
 ```
@@ -131,7 +150,7 @@ A request that Azure denies, cancels or fails exits `1`. After an activation, pi
 
 ## 🚩 Flags
 
-pim checks the values of `--time` and `--output` on every command, then ignores a flag that the command does not use. It refuses a flag marked "only" on any other command.
+pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only" on any other command.
 
 | Flag | Used by | Meaning |
 |---|---|---|
@@ -144,11 +163,13 @@ pim checks the values of `--time` and `--output` on every command, then ignores 
 | `--allow-widen` | only `activate --headless` | activate the whole subscription [when Azure refuses a resource group](#-when-azure-refuses-a-resource-group) |
 | `--output`, `-o <format>` | `search`, `status --headless` | `search`: `table`, `json` or `toml`. `status`: `table` or `json` |
 | `--mg <name>` | only `search` | limit the search to a management group (ID or display name) |
-| `--config-dir <dir>` | all | directory of `config.toml` and `state.toml` |
+| `--check` | only `update` | report the newest release, change nothing |
+| `--pre` | only `update` | include pre-releases |
+| `--config-dir <dir>` | all except `update` | directory of `config.toml` and `state.toml` |
 | `--version`, `-V` | | print the version |
 | `--help`, `-h` | | print the help |
 
-`search` refuses `--role`, `--scope`, `--time`, `--justification` and `--yes`.
+`search` refuses `--role`, `--scope`, `--time`, `--justification` and `--yes`. `update` refuses every flag except `--check`, `--pre` and `--help`.
 
 Short command names: `a` (activate), `d`, `off`, `deact` (deactivate), `s`, `st` (status), `v` (version).
 

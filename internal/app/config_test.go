@@ -33,6 +33,7 @@ func TestParse_commands(t *testing.T) {
 		{[]string{"--version"}, "", true, false},
 		{[]string{"-V"}, "", true, false},
 		{[]string{"completion", "bash"}, CmdCompletion, false, false},
+		{[]string{"update"}, CmdUpdate, false, false},
 		{[]string{"help"}, "", false, true},
 		{[]string{"-h"}, "", false, true},
 		{[]string{"activate", "--help"}, "", false, true},
@@ -210,6 +211,32 @@ func TestMGFlagRejectedOutsideSearch(t *testing.T) {
 
 	if _, err := Parse([]string{"search", "--mg", "my-mgmt-group"}); err != nil {
 		t.Errorf("Parse(search --mg) unexpected error: %v", err)
+	}
+}
+
+func TestParse_update(t *testing.T) {
+	for _, args := range [][]string{
+		{"update", "--role", "Reader"},
+		{"update", "--output", "json"},
+		{"update", "--config-dir", "x"},
+		{"update", "--check", "-y"},
+		{"update", "extra"},
+		{"activate", "--check"},
+		{"search", "--pre"},
+		{"--check"},
+	} {
+		if _, err := Parse(args); err == nil {
+			t.Errorf("Parse(%v) expected error, got nil", args)
+		}
+	}
+
+	cfg, err := Parse([]string{"update"})
+	if err != nil || cfg.UpdateCheck || cfg.UpdatePre {
+		t.Errorf("Parse(update) = check %v, pre %v, %v; want both false", cfg.UpdateCheck, cfg.UpdatePre, err)
+	}
+	cfg, err = Parse([]string{"update", "--check", "--pre"})
+	if err != nil || !cfg.UpdateCheck || !cfg.UpdatePre {
+		t.Errorf("Parse(update --check --pre) = check %v, pre %v, %v; want both true", cfg.UpdateCheck, cfg.UpdatePre, err)
 	}
 }
 

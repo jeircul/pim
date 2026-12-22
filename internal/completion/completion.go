@@ -12,12 +12,13 @@ func Bash(w io.Writer) {
     local cur prev words cword
     _init_completion || return
 
-    local commands="activate deactivate status search completion version help"
+    local commands="activate deactivate status search update completion version help"
     local root_flags="--version -V --help -h --config-dir"
     local activate_flags="--role -r --scope --time -t --justification -j --yes -y --headless --allow-widen --config-dir"
     local deactivate_flags="--role -r --scope --yes -y --headless --config-dir"
     local status_flags="--headless --output -o --config-dir"
     local search_flags="--output -o --mg --config-dir"
+    local update_flags="--check --pre"
 
     local subcmd=""
     (( cword > 1 )) && [[ "${words[1]}" != -* ]] && subcmd="${words[1]}"
@@ -49,6 +50,8 @@ func Bash(w io.Writer) {
                 COMPREPLY=( $(compgen -W "$status_flags" -- "$cur") ) ;;
             search)
                 COMPREPLY=( $(compgen -W "$search_flags" -- "$cur") ) ;;
+            update)
+                COMPREPLY=( $(compgen -W "$update_flags" -- "$cur") ) ;;
             "")
                 COMPREPLY=( $(compgen -W "$root_flags" -- "$cur") ) ;;
         esac
@@ -84,6 +87,7 @@ _pim() {
                 'deactivate:deactivate active role elevations'
                 'status:view active and eligible roles'
                 'search:list PIM-eligible subscriptions'
+                'update:update pim to the newest release'
                 'completion:print shell completion script'
                 'version:print version'
                 'help:show help'
@@ -131,6 +135,11 @@ _pim() {
                         '--mg[limit to management group]:mg name' \
                         '--config-dir[override config directory]:dir:_directories'
                     ;;
+                update)
+                    _arguments \
+                        '--check[report the newest release, change nothing]' \
+                        '--pre[include pre-releases]'
+                    ;;
                 completion)
                     _values 'shell' bash zsh fish
                     ;;
@@ -147,7 +156,7 @@ compdef _pim pim
 func Fish(w io.Writer) {
 	fmt.Fprint(w, `# pim fish completions
 
-set -l commands activate a deactivate deact off d status st s search completion version v help
+set -l commands activate a deactivate deact off d status st s search update completion version v help
 set -l first_arg "test (count (commandline -opc)) -eq 1"
 
 complete -c pim -f -n "$first_arg" \
@@ -158,6 +167,8 @@ complete -c pim -f -n "$first_arg" \
     -a status     -d "view active and eligible roles"
 complete -c pim -f -n "$first_arg" \
     -a search     -d "list PIM-eligible subscriptions"
+complete -c pim -f -n "$first_arg" \
+    -a update     -d "update pim to the newest release"
 complete -c pim -f -n "$first_arg" \
     -a completion -d "print shell completion script"
 complete -c pim -f -n "$first_arg" \
@@ -225,5 +236,11 @@ complete -c pim -n "__fish_seen_subcommand_from search" \
     -l mg            -d "limit to management group (exact name or substring)"
 complete -c pim -n "__fish_seen_subcommand_from search" \
     -l config-dir    -d "override config directory"
+
+# update flags
+complete -c pim -f -n "__fish_seen_subcommand_from update" \
+    -l check         -d "report the newest release, change nothing"
+complete -c pim -f -n "__fish_seen_subcommand_from update" \
+    -l pre           -d "include pre-releases"
 `)
 }

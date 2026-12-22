@@ -11,6 +11,7 @@ import (
 	"github.com/jeircul/pim/internal/completion"
 	"github.com/jeircul/pim/internal/headless"
 	"github.com/jeircul/pim/internal/tui"
+	"github.com/jeircul/pim/internal/update"
 )
 
 // Version is injected at build time via -ldflags.
@@ -56,13 +57,17 @@ func run() error {
 		return nil
 	}
 
+	ctx, cancel := app.DefaultContext(cfg.Command)
+	defer cancel()
+
+	if cfg.Command == app.CmdUpdate {
+		return update.Run(ctx, os.Stdout, os.Stderr, update.Options{Current: Version, Check: cfg.UpdateCheck, Pre: cfg.UpdatePre})
+	}
+
 	a, err := app.New(cfg, Version)
 	if err != nil {
 		return err
 	}
-
-	ctx, cancel := app.DefaultContext(cfg.Command)
-	defer cancel()
 
 	if cfg.IsHeadless() || cfg.Command == app.CmdSearch {
 		if err := a.Connect(ctx); err != nil {
