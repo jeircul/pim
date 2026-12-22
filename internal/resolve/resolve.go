@@ -253,11 +253,6 @@ func (m *membership) cover(ctx context.Context, eligibilities []azure.Role, name
 	if subID == "" || len(groups) == 0 {
 		return nil, false, nil
 	}
-	if subscription := "/subscriptions/" + subID; !strings.EqualFold(named, subscription) {
-		return nil, false, &BelowSubscriptionError{
-			Filter: filter, Role: groups[0].RoleName, Subscription: subscription, Eligibilities: describe(groups),
-		}
-	}
 	if len(groups) == 1 {
 		return &groups[0], true, nil
 	}

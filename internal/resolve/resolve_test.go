@@ -127,15 +127,13 @@ func TestResolve(t *testing.T) {
 		},
 		{
 			name: "resource group under the only management group", roles: []azure.Role{readerMG},
-			req: Request{Roles: []string{"Reader"}, Scopes: []string{rg1}},
-			wantErr: &BelowSubscriptionError{Filter: rg1, Role: "Reader", Subscription: sub1,
-				Eligibilities: []string{"My Mgmt Group (" + mgA + ")"}},
+			req:  Request{Roles: []string{"Reader"}, Scopes: []string{rg1}},
+			want: []Target{{Role: readerMG, Scope: rg1, Trusted: true}},
 		},
 		{
 			name: "resource under several management groups", roles: []azure.Role{readerMG, readerMGB},
-			req: Request{Roles: []string{"Reader"}, Scopes: []string{res1}},
-			wantErr: &BelowSubscriptionError{Filter: res1, Role: "Reader", Subscription: sub1,
-				Eligibilities: []string{"My Mgmt Group (" + mgA + ")", "My Other Mgmt Group (" + mgB + ")"}},
+			req:  Request{Roles: []string{"Reader"}, Scopes: []string{res1}},
+			want: []Target{{Role: readerMG, Scope: res1}},
 		},
 		{
 			name: "no role filter", roles: []azure.Role{reader, owner},
@@ -342,14 +340,12 @@ type topologyFilter struct {
 	value string
 	// named is the scope the value names. Empty means it names none.
 	named string
-	// below is true when named is a resource group or resource.
-	below bool
 	// token is true when the value is an ID or display name, which names a scope
 	// only when an eligibility exists there.
 	token bool
 	// ancestors lists the scopes whose path covers named, narrowest first.
 	ancestors []string
-	// group is the management group that holds the named subscription.
+	// group is the management group that holds the subscription of named.
 	group string
 }
 
@@ -360,9 +356,9 @@ func topologyFilters() []topologyFilter {
 		{name: "unknown GUID", value: guidNone, named: "/subscriptions/" + guidNone},
 		{name: "sub path", value: sub1, named: sub1, ancestors: []string{sub1}, group: mgA},
 		{name: "sub path with slash", value: sub1 + "/", named: sub1, ancestors: []string{sub1}, group: mgA},
-		{name: "RG path", value: sub1 + "/resourceGroups/my-rg", named: rg1, below: true, ancestors: []string{rg1, sub1}, group: mgA},
-		{name: "RG path sharing a prefix", value: rg1 + "-dev", named: rg1 + "-dev", below: true, ancestors: []string{sub1}, group: mgA},
-		{name: "resource path", value: res1, named: res1, below: true, ancestors: []string{rg1, sub1}, group: mgA},
+		{name: "RG path", value: sub1 + "/resourceGroups/my-rg", named: rg1, ancestors: []string{rg1, sub1}, group: mgA},
+		{name: "RG path sharing a prefix", value: rg1 + "-dev", named: rg1 + "-dev", ancestors: []string{sub1}, group: mgA},
+		{name: "resource path", value: res1, named: res1, ancestors: []string{rg1, sub1}, group: mgA},
 		{name: "MG path", value: "/providers/Microsoft.Management/managementGroups/my-mgmt-group", named: mgA, ancestors: []string{mgA}},
 		{name: "non-eligible MG path", value: mgOther, named: mgOther},
 		{name: "child MG path", value: mgChild, named: mgChild},
@@ -453,8 +449,6 @@ func expectedCover(topology []string, filter topologyFilter, hasLookup bool) (el
 	switch {
 	case namesGroup || !slices.Contains(topology, mgA):
 		return "", false, &NoMatchError{}
-	case filter.below:
-		return "", false, &BelowSubscriptionError{}
 	case !slices.Contains(topology, mgB):
 		return mgA, true, nil
 	case !hasLookup:

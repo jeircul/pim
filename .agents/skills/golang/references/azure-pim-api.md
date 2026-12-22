@@ -74,7 +74,9 @@ Same shape, with `memberType`, `startDateTime` and `endDateTime`. The top-level 
 }
 ```
 
-The scope in the URL is the target. It can be below the eligibility: Azure finds the eligibility through `linkedRoleEligibilityScheduleId`.
+The scope in the URL is the target. It can be below the eligibility: Azure finds the eligibility through `linkedRoleEligibilityScheduleId`. A resource group under a management group eligibility works (live test, 2026-12-22).
+
+`principalId` is always the `oid` claim of the token, never the `principalId` of the eligibility. For an eligibility through a group, `principalId` in the eligibility is the group ID. A PUT that sends it gets 400 `InsufficientPermissions` (live test, 2026-12-22).
 
 Deactivation sends only `principalId`, `roleDefinitionId` and `requestType` `SelfDeactivate`, at the scope of the assignment.
 
@@ -105,16 +107,17 @@ The values come from the [Status enum](https://learn.microsoft.com/en-us/rest/ap
 
 ## Refused resource group activation
 
-Azure checks access at the target resource group before it processes the PUT. Observed answers for a PUT at a resource group:
+Azure can refuse a PUT at a resource group. Observed answers:
 
 | Eligibility | Condition | Answer |
 |---|---|---|
-| Management group | no read access at the resource group | 403 `AuthorizationFailed` for `Microsoft.Resources/subscriptions/resourceGroups/read` |
-| Subscription | no read access at the resource group | 400 `InsufficientPermissions` (live test, 2026-12-22) |
+| Management group | no role active in the subscription, `principalId` is the token `oid` | accepted: active at the resource group only (live test, 2026-12-22) |
+| Management group | no read access at the resource group | 403 `AuthorizationFailed` for `Microsoft.Resources/subscriptions/resourceGroups/read` (test, 2026-03; link form and `principalId` unknown) |
+| Subscription | no read access at the resource group | 400 `InsufficientPermissions` (live test, 2026-12-22; it probably sent the group ID as `principalId`, which is an inference) |
 | Subscription | `Reader` is active on the subscription | accepted: active at the resource group only (live test, 2026-12-22) |
 | Subscription | the resource group does not exist | 404 `ResourceGroupNotFound` |
 
-The tests do not prove that read access is the cause. It is an inference.
+No test proves that missing read access causes a refusal. A live test with a subscription eligibility, the token `oid` and no read access is still open.
 
 `ActivateRole` returns `*WidenRequiredError{Requested, Wider, Err}` when all of these are true:
 

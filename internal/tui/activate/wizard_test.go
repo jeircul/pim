@@ -130,7 +130,8 @@ func TestAutoSubmitActivatesOnlyTheNamedScope(t *testing.T) {
 	}{
 		{name: "partial management group name", roles: []azure.Role{production}, deps: submitDeps("Reader", "prod"), view: "not an exact match"},
 		{name: "resource group under a management group eligibility", roles: []azure.Role{readerMG},
-			deps: submitDeps("Reader", sub0+"/resourceGroups/my-rg"), view: "below a subscription"},
+			deps: submitDeps("Reader", sub0+"/resourceGroups/my-rg"),
+			want: []string{readerMG.EligibilityScheduleID + " > " + sub0 + "/resourceGroups/my-rg"}},
 		{name: "partial resource group name", roles: []azure.Role{readerRG}, deps: submitDeps("Reader", "my-r"), view: "not an exact match"},
 		{name: "resource group role with no named scope", roles: []azure.Role{readerRG}, deps: noScope, view: "Select role"},
 		{name: "blank scope", roles: []azure.Role{readerSub}, deps: submitDeps("Reader", " "), view: "--scope is required"},
@@ -370,7 +371,7 @@ func TestScopeTreePick(t *testing.T) {
 		wantStep wizardStep
 		view     string
 	}{
-		{"resource group under a management group", readerMG, rg, nil, stepScopeTree, "below a subscription"},
+		{"resource group under a management group", readerMG, rg, []string{rg}, stepConfirm, "Activate on the whole subscription " + sub0 + "? y/N"},
 		{"resource group under a subscription", readerSub, rg, []string{rg}, stepConfirm, "Activate on the whole subscription " + sub0 + "? y/N"},
 		{"subscription under a management group", readerMG, sub0, []string{sub0}, stepConfirm, "activated"},
 		{"child management group", readerMG, mgB, []string{mgB}, stepConfirm, "activated"},
