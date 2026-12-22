@@ -174,9 +174,6 @@ func TestWizardWithSizePropagates(t *testing.T) {
 	if w.options.width != 120 || w.options.height != 40 {
 		t.Errorf("options dimensions: want 120x40, got %dx%d", w.options.width, w.options.height)
 	}
-	if w.confirm.width != 120 || w.confirm.height != 40 {
-		t.Errorf("confirm dimensions: want 120x40, got %dx%d", w.confirm.width, w.confirm.height)
-	}
 }
 
 func TestScopeTreeZeroHeightRendersAllRows(t *testing.T) {

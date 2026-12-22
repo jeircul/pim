@@ -60,8 +60,6 @@ type Confirm struct {
 	justification string
 	principalID   string
 	submitted     bool
-	width         int
-	height        int
 	activateFunc  func(role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error)
 }
 
@@ -93,10 +91,6 @@ func (m Confirm) Init() tea.Cmd { return nil }
 // Update handles messages.
 func (m Confirm) Update(msg tea.Msg) (Confirm, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-
 	case activationResultMsg:
 		m.items[msg.idx].err = msg.err
 		if msg.err != nil {

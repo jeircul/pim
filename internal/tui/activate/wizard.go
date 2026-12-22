@@ -92,8 +92,6 @@ func (w Wizard) WithSize(width, height int) Wizard {
 	w.scopeTree.height = height
 	w.options.width = width
 	w.options.height = height
-	w.confirm.width = width
-	w.confirm.height = height
 	return w
 }
 
@@ -393,8 +391,6 @@ func (w Wizard) startConfirm(minutes int, justification string) (Wizard, tea.Cmd
 		w.deps.PrincipalID,
 		w.deps.Activate,
 	)
-	w.confirm.width = w.width
-	w.confirm.height = w.height
 	w.step = stepConfirm
 
 	// --yes: auto-submit immediately via a typed message so Confirm.Update handles it.
