@@ -199,6 +199,8 @@ func isCoverageError(err error) bool {
 	switch strings.ToLower(apiErr.Code) {
 	case "insufficientpermissions", "authorizationfailed", "subscriptionnotfound":
 		return true
+	case "roleassignmentrequestpolicyvalidationfailed":
+		return strings.Contains(apiErr.Message, "EligibilityRule")
 	default:
 		return false
 	}

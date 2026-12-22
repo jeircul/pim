@@ -130,7 +130,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 
 **`--role`**: an exact name wins. If no name is exact, a substring that matches one role name works. A substring that matches several role names is an error that lists them. In `pim activate --headless`, each `--role` must cover at least one of the named scopes, or nothing activates.
 
-**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope your eligibility sits at. One exception: if Azure refuses a resource group with a 403, pim retries at its subscription and prints a note. Each `--scope` must be one of:
+**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope your eligibility sits at. One exception: if Azure refuses a resource group, or a resource in one, with a 403, pim retries at its subscription and prints a note. Each `--scope` must be one of:
 
 | Value | Named scope |
 |---|---|
@@ -147,7 +147,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 
 **`--scope` in `pim deactivate --headless`**: a subscription GUID or an ARM path matches active assignments at or under that path. A management group ID or path matches only assignments at that management group, not at the subscriptions in it. A path that names no subscription or management group, such as `/subscriptions`, matches nothing. Otherwise pim matches display names, by the same rule as `--role`.
 
-**`--scope` in the TUI**: a display-name substring still pre-filters the wizard. Check the scope on the confirm step. `--yes` submits without waiting there, so pass an ARM path or a subscription GUID with it.
+**`--scope` in the TUI**: a display-name substring still pre-filters the wizard. Check the scope on the confirm step. `--yes` submits without waiting there, so pass a subscription GUID with it. In the TUI, a resource group path can still activate at its subscription.
 
 ## 🐚 Shell completions
 

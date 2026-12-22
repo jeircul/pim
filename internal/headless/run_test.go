@@ -521,18 +521,20 @@ func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
 	tests := []struct {
 		name     string
 		code     string
+		message  string
 		eligible string
 		wantHint bool
 	}{
-		{"insufficient permissions", "InsufficientPermissions", testMGScope, true},
-		{"authorization failed", "AuthorizationFailed", testMGScope, true},
-		{"subscription not found", "SubscriptionNotFound", testMGScope, true},
-		{"unrelated error", "RoleAssignmentRequestPolicyValidationFailed", testMGScope, false},
-		{"direct eligibility", "InsufficientPermissions", testSub, false},
+		{"insufficient permissions", "InsufficientPermissions", "", testMGScope, true},
+		{"authorization failed", "AuthorizationFailed", "", testMGScope, true},
+		{"subscription not found", "SubscriptionNotFound", "", testMGScope, true},
+		{"no valid eligibility", "RoleAssignmentRequestPolicyValidationFailed", `The following policy rules failed: ["EligibilityRule"]`, testMGScope, true},
+		{"unrelated policy rule", "RoleAssignmentRequestPolicyValidationFailed", `The following policy rules failed: ["ExpirationRule"]`, testMGScope, false},
+		{"direct eligibility", "InsufficientPermissions", "", testSub, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			apiErr := &azure.APIError{StatusCode: 400, Code: tc.code}
+			apiErr := &azure.APIError{StatusCode: 400, Code: tc.code, Message: tc.message}
 			a := newTestApp(t, app.Config{
 				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
 			})
