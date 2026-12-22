@@ -3,8 +3,61 @@ package favorites
 import (
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/jeircul/pim/internal/state"
+	"github.com/jeircul/pim/internal/tui/styles"
 )
+
+func newTestModel(t *testing.T, favs ...state.Favorite) Model {
+	t.Helper()
+	store, err := state.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range favs {
+		store.UpsertFavorite(f)
+	}
+	return New(styles.NewTheme(true), styles.DefaultKeyMap, store)
+}
+
+func typeText(m Model, text string) Model {
+	for _, r := range text {
+		m, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return m
+}
+
+func TestEditorTakesEveryPrintableKey(t *testing.T) {
+	const text = "jk my Språk? q"
+	m := typeText(newTestModel(t), "n"+text)
+	if m.edit.Label != text || m.editFld != fieldLabel {
+		t.Fatalf("Label = %q in field %d, want %q in field %d", m.edit.Label, m.editFld, text, fieldLabel)
+	}
+	m = typeText(m, "å")
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if m.edit.Label != text {
+		t.Errorf("Label = %q after backspace, want %q", m.edit.Label, text)
+	}
+}
+
+func TestEditorNavigation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  tea.KeyPressMsg
+		want editField
+	}{
+		{"tab", tea.KeyPressMsg{Code: tea.KeyTab}, fieldRole},
+		{"down", tea.KeyPressMsg{Code: tea.KeyDown}, fieldRole},
+		{"shift+tab", tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}, fieldKey},
+		{"up", tea.KeyPressMsg{Code: tea.KeyUp}, fieldKey},
+	} {
+		m := typeText(newTestModel(t), "n")
+		if m, _ = m.Update(tc.key); m.editFld != tc.want {
+			t.Errorf("%s: field = %d, want %d", tc.name, m.editFld, tc.want)
+		}
+	}
+}
 
 func TestDeleteCharKeyFieldLeavesLabelIntact(t *testing.T) {
 	var m Model

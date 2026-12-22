@@ -3,6 +3,7 @@ package favorites
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -129,9 +130,9 @@ func (m Model) updateList(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 
 func (m Model) updateEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	switch msg.String() {
-	case "tab", "down", "j":
+	case "tab", "down":
 		m.editFld = (m.editFld + 1) % fieldCount
-	case "shift+tab", "up", "k":
+	case "shift+tab", "up":
 		if m.editFld == 0 {
 			m.editFld = fieldCount - 1
 		} else {
@@ -150,8 +151,8 @@ func (m Model) updateEdit(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "backspace":
 		m.edit = m.deleteChar(m.edit, m.editFld)
 	default:
-		if len(msg.String()) == 1 {
-			m.edit = m.appendChar(m.edit, m.editFld, msg.String())
+		if msg.Text != "" {
+			m.edit = m.appendChar(m.edit, m.editFld, msg.Text)
 		}
 	}
 	return m, nil
@@ -185,9 +186,8 @@ func (m Model) deleteChar(f state.Favorite, fld editField) state.Favorite {
 		return f
 	}
 	ptr := m.fieldPtr(&f, fld)
-	if len(*ptr) > 0 {
-		*ptr = (*ptr)[:len(*ptr)-1]
-	}
+	_, size := utf8.DecodeLastRuneInString(*ptr)
+	*ptr = (*ptr)[:len(*ptr)-size]
 	return f
 }
 
