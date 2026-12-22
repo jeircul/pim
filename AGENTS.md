@@ -19,6 +19,7 @@ internal/state/      TOML config + state with mutex-guarded Store
 internal/resolve/    role + scope filters to activation targets (pure, used by headless and the TUI)
 internal/headless/   non-TUI execution path (run.go) + pim search subcommand (search.go) + stderr progress (progress.go)
 internal/completion/ shell completion script generators (bash/zsh/fish)
+internal/update/     pim update: release lookup, checksum and cosign check, binary swap
 internal/tui/        Bubble Tea screens
   activate/          4-step wizard
   dashboard/         home screen + favorites
@@ -104,7 +105,7 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet, and `SelfExtend` is an extension request, not a new activation.
 - `doRequest` repeats only a GET on 500, 502, 503, 504 or a transport error (3 tries). Never repeat a PUT after one of these: Azure may have accepted it. A 429 is repeated for every method.
 - The Azure CLI and PowerShell credentials start a process on every token request. `newClient` wraps the credential in `cachingCredential`, so a run starts one. The cache is in memory only: never write a token to disk.
-- `PrincipalID` reads the `oid` claim of the ARM token. pim sends requests to ARM only: never add a Graph call for the identity. Headless resolves the identity only for `activate` and `deactivate`.
+- `PrincipalID` reads the `oid` claim of the ARM token. Every command except `pim update` sends requests to ARM only: never add a Graph call for the identity. Headless resolves the identity only for `activate` and `deactivate`.
 - `GetEligibleRoles` lists `roleEligibilityScheduleInstances`, because `roleEligibilitySchedules` also includes eligibilities that start in the future. `EligibilityScheduleID` is `properties.roleEligibilityScheduleId`, never the instance `id`. A row without it is skipped, so no PUT goes out without the link.
 - `GetEligibleRoles` and `GetActiveAssignments` paginate via `nextLink`.
 - `GetEligibleRoles` sorts its result by `(Scope, RoleName)` after pagination, because API order varies between calls. The TUI role list shows this order. Never remove the sort.
@@ -174,6 +175,21 @@ than accepting and ignoring it. `search` also gets a 10 minute context budget
 (other commands get 2) because MG expansion runs at up to 45s per node.
 
 See `.agents/skills/golang/references/mg-search.md` for the full design reference.
+
+## pim update
+
+`pim update [--check] [--pre]` replaces the running binary with a GitHub release. It needs no Azure login and opens no state store.
+
+- Standard library only. Never add a self-update or sigstore module.
+- The archive must match its line in `pim_checksums.txt`. No flag skips this.
+- With a `cosign` on `PATH` that runs, pim verifies the Sigstore bundle. A failed check or a missing bundle stops the update. `cosignArgs` names the exact certificate identity of the tag, so a checksum file signed for another tag fails. It passes `--new-bundle-format` only to cosign 1 and 2: cosign 2.4.1 needs the flag, cosign 3 deprecates it, and an unknown version gets no flag.
+- No cosign, or one whose `cosign version` fails (a mise shim without a version), gives one stderr note with the first line of its output, and the update continues.
+- Only a release build updates itself. A version that `parseVersion` refuses (`dev`, `git describe` output) is an error. `--check` still prints the newest release.
+- Without `--pre`, a dev tag that GitHub marks as latest is refused.
+- Never write into the running executable. pim writes a new file in the same directory, then renames it. Windows first renames `pim.exe` to `pim.exe.old`, and the next `pim update` deletes that file.
+- Build download URLs from the validated tag. The API JSON is untrusted: read only `tag_name` and `draft` from it.
+- Version order is not semver: `X.Y.Z < X.Y.Z-dev.N < X.Y.Z+1`, because `release:dev` counts commits after the stable tag. `scripts/install.ps1` sorts the same way.
+- Tests build an `updater` with `exe` in `t.TempDir()`. A test that calls `Run` would replace the test binary.
 
 ## Recent behaviour
 

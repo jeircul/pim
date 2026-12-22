@@ -1,6 +1,7 @@
 package completion
 
 import (
+	"io"
 	"strings"
 	"testing"
 )
@@ -38,5 +39,22 @@ func TestFish(t *testing.T) {
 	}
 	if !strings.Contains(out, "activate") {
 		t.Error("fish completion missing activate subcommand")
+	}
+}
+
+func TestUpdateIsOffered(t *testing.T) {
+	for shell, tc := range map[string]struct {
+		write func(io.Writer)
+		want  string
+	}{
+		"bash": {Bash, `commands="activate deactivate status search update `},
+		"zsh":  {Zsh, "'update:update pim to the newest release'"},
+		"fish": {Fish, `-a update     -d "update pim to the newest release"`},
+	} {
+		var sb strings.Builder
+		tc.write(&sb)
+		if !strings.Contains(sb.String(), tc.want) {
+			t.Errorf("%s completion does not offer the update subcommand", shell)
+		}
 	}
 }

@@ -17,6 +17,7 @@ const (
 	CmdStatus     = "status"
 	CmdCompletion = "completion"
 	CmdSearch     = "search"
+	CmdUpdate     = "update"
 )
 
 // OutputFormat controls headless output style.
@@ -30,7 +31,7 @@ const (
 
 // Config holds all parsed CLI configuration.
 type Config struct {
-	// Command is the subcommand (activate, deactivate, status, completion, or "" for TUI dashboard).
+	// Command is the subcommand (one of the Cmd constants, or "" for the TUI dashboard).
 	Command string
 
 	// TUI mode flags
@@ -61,6 +62,12 @@ type Config struct {
 
 	// MGFilter limits pim search to a specific management group (exact name or substring).
 	MGFilter string
+
+	// UpdateCheck makes pim update report the newest release and change nothing.
+	UpdateCheck bool
+
+	// UpdatePre makes pim update consider pre-releases too.
+	UpdatePre bool
 }
 
 // Parse parses os.Args[1:] into a Config.
@@ -91,6 +98,9 @@ func Parse(args []string) (Config, error) {
 	case CmdSearch:
 		cfg.Command = CmdSearch
 		args = args[1:]
+	case CmdUpdate:
+		cfg.Command = CmdUpdate
+		args = args[1:]
 	case "version", "v":
 		cfg.Version = true
 		return cfg, nil
@@ -116,6 +126,13 @@ func Parse(args []string) (Config, error) {
 		}
 		cfg.SearchQuery = rest[0]
 		remaining = rest[1:]
+	}
+
+	if cfg.Command == CmdUpdate {
+		return cfg, checkUpdateFlags(fs)
+	}
+	if cfg.UpdateCheck || cfg.UpdatePre {
+		return cfg, fmt.Errorf("--check and --pre are only valid for the update command")
 	}
 
 	output := OutputFormat(strings.ToLower(strings.TrimSpace(string(cfg.Output))))
@@ -147,6 +164,17 @@ func Parse(args []string) (Config, error) {
 	return cfg, nil
 }
 
+// checkUpdateFlags returns an error when fs has a flag that pim update does not use.
+func checkUpdateFlags(fs *flag.FlagSet) error {
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "check" && f.Name != "pre" {
+			err = fmt.Errorf("update: only --check and --pre are valid for this command")
+		}
+	})
+	return err
+}
+
 // newFlagSet binds every pim flag to cfg. It prints nothing, because main reports
 // the parse error.
 func newFlagSet(cfg *Config) *flag.FlagSet {
@@ -170,6 +198,8 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(output, "o", string(OutputTable), "output format (shorthand)")
 	fs.StringVar(&cfg.ConfigDir, "config-dir", "", "override config directory")
 	fs.StringVar(&cfg.MGFilter, "mg", "", "filter by management group (matches eligibility scope or physical parent)")
+	fs.BoolVar(&cfg.UpdateCheck, "check", false, "report the newest release, change nothing (update only)")
+	fs.BoolVar(&cfg.UpdatePre, "pre", false, "include pre-releases (update only)")
 	fs.BoolVar(&cfg.Version, "version", false, "print version")
 	fs.BoolVar(&cfg.Version, "V", false, "print version (shorthand)")
 	return fs
@@ -216,6 +246,7 @@ Usage:
   pim status                           show active and eligible roles in the TUI
   pim status --headless [flags]        print active roles only
   pim search [query] [flags]           list eligible subscriptions, filtered by name or GUID
+  pim update [--check] [--pre]         update pim to the newest release
   pim completion <bash|zsh|fish>       print a shell completion script
   pim version                          print the version
   pim help                             print this help
@@ -240,6 +271,10 @@ Activation flags (activate):
 Search flags (search):
   --mg <name>               limit the search to a management group (ID or display name)
 
+Update flags (update):
+  --check                   report the newest release, change nothing
+  --pre                     include pre-releases
+
 General flags:
   --headless                run without the TUI (activate, deactivate, status)
   --yes, -y                 activate: submit without the confirm step
@@ -255,6 +290,7 @@ Examples:
   pim deactivate --headless --role Reader
   pim status --headless --output json
   pim search my-subscription --output toml
+  pim update --check
 
 Exit codes:
   0  success; also a request that waits for approval, and a role that is already active
