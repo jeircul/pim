@@ -3,9 +3,11 @@ package headless
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +25,7 @@ type mockClient struct {
 	eligibleErr   error
 	activateErr   error
 	activateScope string
+	activated     []string
 	deactivateErr error
 	mgSubs        map[string][]azure.Subscription
 	mgSubsErr     error
@@ -44,6 +47,7 @@ func (m *mockClient) GetEligibleRoles(_ context.Context) ([]azure.Role, error) {
 }
 
 func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (*azure.ScheduleResponse, error) {
+	m.activated = append(m.activated, targetScope)
 	if m.activateErr != nil {
 		return nil, m.activateErr
 	}
@@ -406,29 +410,6 @@ func TestRunStatusJSONValid(t *testing.T) {
 	}
 }
 
-func TestFilterRolesBareGUID(t *testing.T) {
-	const guid = "00000000-0000-0000-0000-000000000000"
-	roles := []azure.Role{
-		{RoleName: "Owner", Scope: "/subscriptions/" + guid, ScopeDisplay: "My Sub"},
-		{RoleName: "Owner", Scope: "/subscriptions/other-sub", ScopeDisplay: "Other Sub"},
-	}
-
-	targets, err := filterRoles(context.Background(), &mockClient{}, roles, []string{"Owner"}, []string{guid})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	wantScope := "/subscriptions/" + guid
-	if targets[0].scope != wantScope {
-		t.Errorf("target scope = %q; want %q", targets[0].scope, wantScope)
-	}
-	if targets[0].role.Scope != "/subscriptions/"+guid {
-		t.Errorf("role scope = %q; want /subscriptions/%s", targets[0].role.Scope, guid)
-	}
-}
-
 func TestFilterAssignmentsBareGUID(t *testing.T) {
 	const guid = "00000000-0000-0000-0000-000000000000"
 	assignments := []azure.ActiveAssignment{
@@ -448,206 +429,112 @@ func TestFilterAssignmentsBareGUID(t *testing.T) {
 	}
 }
 
-const mgScope = "/providers/Microsoft.Management/managementGroups/mg-root"
-const childGUID = "aaaaaaaa-0000-0000-0000-000000000001"
+const (
+	testSub     = "/subscriptions/00000000-0000-0000-0000-000000000000"
+	testMGScope = "/providers/Microsoft.Management/managementGroups/my-mgmt-group"
+)
 
-func mgRole() azure.Role {
+func eligibleRole(name, scope, display string) azure.Role {
 	return azure.Role{
-		RoleName:              "Owner",
-		Scope:                 mgScope,
-		ScopeDisplay:          "mg-root",
-		RoleDefinitionID:      "rd-mg",
-		EligibilityScheduleID: "/sched/mg",
+		RoleName:              name,
+		Scope:                 scope,
+		ScopeDisplay:          display,
+		RoleDefinitionID:      scope + "/providers/Microsoft.Authorization/roleDefinitions/" + name,
+		EligibilityScheduleID: scope + "/sched/" + name,
 	}
 }
 
-func TestFilterRolesMGInheritedGUID(t *testing.T) {
-	roles := []azure.Role{mgRole()}
-	mc := &mockClient{
+func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
+	user := &azure.User{ID: "uid-1"}
+	mgReader := eligibleRole("Reader", testMGScope, "Platform Landing Zones")
+	subReader := eligibleRole("Reader", testSub, "my-subscription")
+	otherReader := eligibleRole("Reader", "/subscriptions/00000000-0000-0000-0000-000000000001", "my-other-subscription")
+
+	tests := []struct {
+		name     string
+		eligible []azure.Role
+		role     string
+		scopes   []string
+		want     []string
+		wantErr  string
+	}{
+		{"substring of a management group display", []azure.Role{mgReader}, "Reader", []string{"platform"}, nil, "Platform Landing Zones (" + testMGScope + ")"},
+		{"substring of a subscription display", []azure.Role{subReader}, "Reader", []string{"subscr"}, nil, "my-subscription (" + testSub + ")"},
+		{"no scope", []azure.Role{mgReader, subReader}, "Reader", nil, nil, "--scope"},
+		{"blank scope", []azure.Role{subReader}, "Reader", []string{""}, nil, "--scope"},
+		{"one bad scope blocks the good one", []azure.Role{subReader}, "Reader", []string{testSub, "nope"}, nil, "nope"},
+		{"role substring over two rows of one role", []azure.Role{subReader, otherReader}, "Read", []string{testSub}, []string{testSub}, ""},
+		{"resource group under a management group", []azure.Role{mgReader}, "Reader", []string{testSub + "/resourceGroups/my-rg"}, []string{testSub + "/resourcegroups/my-rg"}, ""},
+		{"exact management group ID", []azure.Role{mgReader}, "Reader", []string{"my-mgmt-group"}, []string{azure.NormalizeScope(testMGScope)}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, app.Config{
+				Command: app.CmdActivate, Roles: []string{tc.role}, Scopes: tc.scopes, TimeStr: "1h", Justification: "test",
+			})
+			client := &mockClient{user: user, eligible: tc.eligible}
+			err := runActivate(t.Context(), a, client, user, io.Discard)
+			if !slices.Equal(client.activated, tc.want) {
+				t.Errorf("activated %q, want %q", client.activated, tc.want)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error %v does not contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunActivateLooksUpSubscriptionAcrossManagementGroups(t *testing.T) {
+	const otherMG = "/providers/Microsoft.Management/managementGroups/my-other-mgmt-group"
+	user := &azure.User{ID: "uid-1"}
+	a := newTestApp(t, app.Config{
+		Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
+	})
+	client := &mockClient{
+		user:     user,
+		eligible: []azure.Role{eligibleRole("Reader", testMGScope, "A"), eligibleRole("Reader", otherMG, "B")},
 		mgSubs: map[string][]azure.Subscription{
-			"mg-root": {{ID: childGUID}},
+			"my-other-mgmt-group": {{ID: "00000000-0000-0000-0000-000000000000"}},
 		},
 	}
-
-	targets, err := filterRoles(context.Background(), mc, roles, []string{"Owner"}, []string{childGUID})
-	if err != nil {
+	if err := runActivate(t.Context(), a, client, user, io.Discard); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
+	if want := []string{testSub}; !slices.Equal(client.activated, want) {
+		t.Errorf("activated %q, want %q", client.activated, want)
 	}
-	if targets[0].scope != "/subscriptions/"+childGUID {
-		t.Errorf("scope = %q; want /subscriptions/%s", targets[0].scope, childGUID)
-	}
-	if targets[0].role.Scope != mgScope {
-		t.Errorf("role.Scope = %q; want %q", targets[0].role.Scope, mgScope)
+	recents := a.Store.RecentActivations()
+	if len(recents) != 1 || recents[0].EligibilityScope != otherMG {
+		t.Errorf("recents = %+v, want one entry with eligibility scope %s", recents, otherMG)
 	}
 }
 
-func TestFilterRolesMGInheritedGUIDSlashPrefix(t *testing.T) {
-	roles := []azure.Role{mgRole()}
-	mc := &mockClient{
-		mgSubs: map[string][]azure.Subscription{
-			"mg-root": {{ID: childGUID}},
-		},
+func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
+	user := &azure.User{ID: "uid-1"}
+	apiErr := &azure.APIError{StatusCode: 400, Code: "InvalidRequest"}
+	a := newTestApp(t, app.Config{
+		Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
+	})
+	client := &mockClient{
+		user:        user,
+		eligible:    []azure.Role{eligibleRole("Reader", testMGScope, "A")},
+		activateErr: apiErr,
 	}
-
-	targets, err := filterRoles(context.Background(), mc, roles, []string{"Owner"}, []string{"/subscriptions/" + childGUID})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	err := runActivate(t.Context(), a, client, user, io.Discard)
+	if !errors.Is(err, apiErr) {
+		t.Fatalf("error %v does not wrap the API error", err)
 	}
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
+	if want := "the subscription may not be under my-mgmt-group; check with pim search"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain %q", err, want)
 	}
-	if targets[0].scope != "/subscriptions/"+childGUID {
-		t.Errorf("scope = %q; want /subscriptions/%s", targets[0].scope, childGUID)
-	}
-}
-
-func TestFilterRolesMGInheritedGUIDTrailingSlash(t *testing.T) {
-	roles := []azure.Role{mgRole()}
-	mc := &mockClient{
-		mgSubs: map[string][]azure.Subscription{
-			"mg-root": {{ID: childGUID}},
-		},
-	}
-
-	targets, err := filterRoles(context.Background(), mc, roles, []string{"Owner"}, []string{"/subscriptions/" + childGUID + "/"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if targets[0].scope != "/subscriptions/"+childGUID {
-		t.Errorf("scope = %q; want /subscriptions/%s", targets[0].scope, childGUID)
-	}
-}
-
-func TestFilterRolesMGGUIDNotChild(t *testing.T) {
-	roles := []azure.Role{mgRole()}
-	mc := &mockClient{
-		mgSubs: map[string][]azure.Subscription{
-			"mg-root": {{ID: "bbbbbbbb-0000-0000-0000-000000000002"}},
-		},
-	}
-
-	targets, err := filterRoles(context.Background(), mc, roles, []string{"Owner"}, []string{childGUID})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(targets) != 0 {
-		t.Errorf("want 0 targets, got %d", len(targets))
-	}
-}
-
-func TestFilterRolesMGFanoutCachePerMG(t *testing.T) {
-	const guid2 = "cccccccc-0000-0000-0000-000000000003"
-	roles := []azure.Role{
-		mgRole(),
-		{
-			RoleName:              "Contributor",
-			Scope:                 mgScope,
-			ScopeDisplay:          "mg-root",
-			RoleDefinitionID:      "rd-mg2",
-			EligibilityScheduleID: "/sched/mg2",
-		},
-	}
-	mc := &mockClient{
-		mgSubs: map[string][]azure.Subscription{
-			"mg-root": {{ID: childGUID}, {ID: guid2}},
-		},
-	}
-
-	_, err := filterRoles(context.Background(), mc, roles, []string{"Owner", "Contributor"}, []string{childGUID, guid2})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if mc.mgSubsCalls != 1 {
-		t.Errorf("mgSubsCalls = %d; want 1", mc.mgSubsCalls)
-	}
-}
-
-func TestFilterRolesMGFanoutErrorWraps(t *testing.T) {
-	roles := []azure.Role{mgRole()}
-	mc := &mockClient{
-		mgSubsErr: fmt.Errorf("api unavailable"),
-	}
-
-	_, err := filterRoles(context.Background(), mc, roles, []string{"Owner"}, []string{childGUID})
-	if err == nil {
-		t.Fatal("want error, got nil")
-	}
-	if !strings.Contains(err.Error(), "list subscriptions under management group") {
-		t.Errorf("error %q does not contain expected prefix", err.Error())
-	}
-}
-
-func TestFilterRolesDirectSubGUIDNoExtraCall(t *testing.T) {
-	const guid = "dddddddd-0000-0000-0000-000000000004"
-	roles := []azure.Role{
-		{
-			RoleName:              "Owner",
-			Scope:                 "/subscriptions/" + guid,
-			ScopeDisplay:          "Direct Sub",
-			RoleDefinitionID:      "rd-direct",
-			EligibilityScheduleID: "/sched/direct",
-		},
-	}
-	mc := &mockClient{}
-
-	targets, err := filterRoles(context.Background(), mc, roles, []string{"Owner"}, []string{guid})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(targets) != 1 {
-		t.Fatalf("want 1 target, got %d", len(targets))
-	}
-	if mc.mgSubsCalls != 0 {
-		t.Errorf("mgSubsCalls = %d; want 0", mc.mgSubsCalls)
-	}
-}
-
-func TestFilterRolesMGFanoutSecondScopeDisplayFallback(t *testing.T) {
-	// First scope filter: bare GUID that matches an MG child (produces 1 target via MG fan-out).
-	// Second scope filter: display-name string that matches a direct-sub role.
-	// Bug: old code checked `len(out) > 0` after MG fan-out, so the second filter
-	// skipped display-name fallback because out was already non-empty from the first.
-	const mgChildGUID = "eeeeeeee-0000-0000-0000-000000000005"
-	const directSubScope = "/subscriptions/ffffffff-0000-0000-0000-000000000006"
-	const mgScopeLocal = "/providers/Microsoft.Management/managementGroups/mg-local"
-
-	roles := []azure.Role{
-		{
-			RoleName:              "Owner",
-			Scope:                 mgScopeLocal,
-			ScopeDisplay:          "mg-local",
-			RoleDefinitionID:      "rd-mg",
-			EligibilityScheduleID: "/sched/mg",
-		},
-		{
-			RoleName:              "Owner",
-			Scope:                 directSubScope,
-			ScopeDisplay:          "Direct Production",
-			RoleDefinitionID:      "rd-direct",
-			EligibilityScheduleID: "/sched/direct",
-		},
-	}
-	mc := &mockClient{
-		mgSubs: map[string][]azure.Subscription{
-			"mg-local": {{ID: mgChildGUID, DisplayName: "MG Child Sub"}},
-		},
-	}
-
-	targets, err := filterRoles(context.Background(), mc, roles,
-		[]string{"Owner"},
-		[]string{mgChildGUID, "Direct Production"},
-	)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(targets) != 2 {
-		t.Fatalf("want 2 targets, got %d: %+v", len(targets), targets)
+	if client.mgSubsCalls != 0 {
+		t.Errorf("mgSubsCalls = %d, want 0 for a single management group", client.mgSubsCalls)
 	}
 }
 

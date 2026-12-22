@@ -12,6 +12,7 @@ import (
 
 	"github.com/jeircul/pim/internal/app"
 	"github.com/jeircul/pim/internal/azure"
+	"github.com/jeircul/pim/internal/resolve"
 	"github.com/jeircul/pim/internal/state"
 )
 
@@ -140,20 +141,21 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 		return fmt.Errorf("get eligible roles: %w", err)
 	}
 
-	targets, err := filterRoles(ctx, client, roles, cfg.Roles, cfg.Scopes)
+	targets, err := resolve.Resolve(ctx, roles, resolve.Request{Roles: cfg.Roles, Scopes: cfg.Scopes}, subscriptionLookup(client))
 	if err != nil {
 		return err
 	}
-	if len(targets) == 0 {
-		return fmt.Errorf("no eligible roles match the specified --role / --scope filters")
-	}
 
 	var lastErr error
-	for _, match := range targets {
-		scope := azure.NormalizeScope(match.scope)
-		resp, err := client.ActivateRole(ctx, match.role, user.ID, cfg.Justification, minutes, scope)
+	for _, target := range targets {
+		scope := target.Scope
+		resp, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "activate %s@%s: %v\n", match.role.RoleName, scope, err)
+			if target.Trusted {
+				err = fmt.Errorf("%w (the subscription may not be under %s; check with pim search)",
+					err, azure.ManagementGroupIDFromScope(target.Role.Scope))
+			}
+			fmt.Fprintf(os.Stderr, "activate %s@%s: %v\n", target.Role.RoleName, scope, err)
 			lastErr = err
 			continue
 		}
@@ -163,15 +165,15 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 		}
 		if effective != scope {
 			fmt.Fprintf(os.Stderr, "note: %s could not be activated at %s; Azure granted it at %s instead\n",
-				match.role.RoleName, scope, effective)
+				target.Role.RoleName, scope, effective)
 		}
-		fmt.Fprintf(out, "Activated: %s @ %s for %s\n", match.role.RoleName, effective, timeStr)
+		fmt.Fprintf(out, "Activated: %s @ %s for %s\n", target.Role.RoleName, effective, timeStr)
 		a.Store.AddRecentActivation(state.RecentActivation{
-			Role:             match.role.RoleName,
+			Role:             target.Role.RoleName,
 			Scope:            effective,
 			ScopeDisplay:     azure.DefaultScopeDisplay(effective, ""),
-			EligibilityScope: match.role.Scope,
-			ScheduleID:       match.role.EligibilityScheduleID,
+			EligibilityScope: target.Role.Scope,
+			ScheduleID:       target.Role.EligibilityScheduleID,
 			Duration:         timeStr,
 			Justification:    cfg.Justification,
 			ActivatedAt:      time.Now(),
@@ -188,213 +190,67 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 	return a.Store.SaveState()
 }
 
-type roleTarget struct {
-	role  azure.Role
-	scope string
+// subscriptionLookup adapts ListAllSubscriptionsUnderMG to resolve.MGLookup and
+// prints its warnings to stderr.
+func subscriptionLookup(client ClientAPI) resolve.MGLookup {
+	return func(ctx context.Context, mgID string) (map[string]struct{}, []string, error) {
+		list, _, warnings, err := client.ListAllSubscriptionsUnderMG(ctx, mgID)
+		for _, w := range warnings {
+			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+		}
+		subs := make(map[string]struct{}, len(list))
+		for _, s := range list {
+			subs[strings.ToLower(s.ID)] = struct{}{}
+		}
+		return subs, warnings, err
+	}
 }
 
-func filterRoles(ctx context.Context, client ClientAPI, roles []azure.Role, roleFilters, scopeFilters []string) ([]roleTarget, error) {
-	roleNames := make([]string, len(roles))
-	for i, r := range roles {
-		roleNames[i] = r.RoleName
+// filterAssignments returns the assignments that match the role and scope filters.
+// A scope filter matches assignments at or under it, never above it: --scope <rg>
+// must not deactivate a subscription-wide assignment.
+func filterAssignments(assignments []azure.ActiveAssignment, roleFilters, scopeFilters []string) ([]azure.ActiveAssignment, error) {
+	roleNames := make([]string, len(assignments))
+	displays := make([]string, len(assignments))
+	for i, a := range assignments {
+		roleNames[i] = a.RoleName
+		displays[i] = a.ScopeDisplay
 	}
-	roleIdx, err := selectByFilter(roleNames, roleFilters, "--role")
+
+	roleIdx, err := resolve.Select(roleNames, roleFilters, "--role")
 	if err != nil {
 		return nil, err
 	}
 
-	if len(scopeFilters) == 0 {
-		out := make([]roleTarget, 0, len(roleIdx))
-		for _, i := range roleIdx {
-			out = append(out, roleTarget{role: roles[i], scope: roles[i].Scope})
-		}
-		return out, nil
-	}
-
-	scopeDisplays := make([]string, len(roles))
-	for i, r := range roles {
-		scopeDisplays[i] = r.ScopeDisplay
-	}
-
-	mgCache := map[string]map[string]struct{}{}
-	seen := map[string]struct{}{}
-	var out []roleTarget
-	add := func(t roleTarget) {
-		key := strings.ToLower(t.role.RoleDefinitionID) + "|" + strings.ToLower(azure.NormalizeScope(t.scope))
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		out = append(out, t)
-	}
+	inScope := make([]bool, len(assignments))
 	for _, sf := range scopeFilters {
 		expanded, _ := azure.ExpandScopeFilter(sf)
-		armMatches := map[int]struct{}{}
-		for _, i := range roleIdx {
-			if azure.ScopeIsChildOf(expanded, roles[i].Scope) {
-				armMatches[i] = struct{}{}
-			}
-		}
-		if len(armMatches) > 0 {
-			for i := range armMatches {
-				add(roleTarget{role: roles[i], scope: expanded})
-			}
+		if strings.Trim(expanded, "/") == "" {
 			continue
 		}
-
-		if guid := azure.BareSubscriptionGUID(sf); guid != "" {
-			before := len(out)
-			for _, i := range roleIdx {
-				if !azure.IsManagementGroupScope(roles[i].Scope) {
-					continue
-				}
-				mgID := azure.ManagementGroupIDFromScope(roles[i].Scope)
-				if _, cached := mgCache[mgID]; !cached {
-					list, _, warnings, err := client.ListAllSubscriptionsUnderMG(ctx, mgID)
-					if err != nil {
-						return nil, fmt.Errorf("list subscriptions under management group %s: %w", mgID, err)
-					}
-					for _, w := range warnings {
-						fmt.Fprintf(os.Stderr, "warning: %s\n", w)
-					}
-					set := make(map[string]struct{}, len(list))
-					for _, s := range list {
-						set[strings.ToLower(s.ID)] = struct{}{}
-					}
-					mgCache[mgID] = set
-				}
-				if _, ok := mgCache[mgID][strings.ToLower(guid)]; ok {
-					add(roleTarget{role: roles[i], scope: "/subscriptions/" + guid})
-				}
-			}
-			if len(out) > before {
-				continue
-			}
-		}
-
-		candidateDisplays := make([]string, len(roleIdx))
-		for j, i := range roleIdx {
-			candidateDisplays[j] = scopeDisplays[i]
-		}
-		dispIdx, err := selectByFilter(candidateDisplays, []string{sf}, "--scope")
-		if err != nil {
-			return nil, err
-		}
-		for _, j := range dispIdx {
-			i := roleIdx[j]
-			add(roleTarget{role: roles[i], scope: roles[i].Scope})
-		}
-	}
-	return out, nil
-}
-
-func filterAssignments(assignments []azure.ActiveAssignment, roleFilters, scopeFilters []string) ([]azure.ActiveAssignment, error) {
-	if len(roleFilters) == 0 && len(scopeFilters) == 0 {
-		return assignments, nil
-	}
-
-	allowRole := make([]bool, len(assignments))
-	if len(roleFilters) == 0 {
-		for i := range allowRole {
-			allowRole[i] = true
-		}
-	} else {
-		roleNames := make([]string, len(assignments))
+		armMatch := false
 		for i, a := range assignments {
-			roleNames[i] = a.RoleName
+			if azure.ScopeIsChildOf(a.Scope, expanded) {
+				inScope[i] = true
+				armMatch = true
+			}
 		}
-		idx, err := selectByFilter(roleNames, roleFilters, "--role")
+		if armMatch {
+			continue
+		}
+		idx, err := resolve.Select(displays, []string{sf}, "--scope")
 		if err != nil {
 			return nil, err
 		}
-		for _, j := range idx {
-			allowRole[j] = true
+		for _, i := range idx {
+			inScope[i] = true
 		}
 	}
 
 	var out []azure.ActiveAssignment
-	for i, a := range assignments {
-		if !allowRole[i] {
-			continue
-		}
-		if len(scopeFilters) > 0 {
-			scopeMatch := false
-			for _, sf := range scopeFilters {
-				expanded, _ := azure.ExpandScopeFilter(sf)
-				// Match assignments at or under the filter only. The reverse
-				// direction would let --scope <rg> match a subscription-wide
-				// assignment and deactivate far more access than was asked for.
-				if azure.ScopeIsChildOf(a.Scope, expanded) {
-					scopeMatch = true
-					break
-				}
-				displays := []string{a.ScopeDisplay}
-				idx, err := selectByFilter(displays, []string{sf}, "--scope")
-				if err != nil {
-					return nil, err
-				}
-				if len(idx) > 0 {
-					scopeMatch = true
-					break
-				}
-			}
-			if !scopeMatch {
-				continue
-			}
-		}
-		out = append(out, a)
-	}
-	return out, nil
-}
-
-// selectByFilter returns indices of candidates that match any filter using the
-// exact-first, substring-fallback policy. If any candidate exactly matches a
-// filter, only exact matches are returned for that filter. If no exact match
-// exists and multiple candidates match via substring, an ambiguity error is returned.
-func selectByFilter(candidates []string, filters []string, flag string) ([]int, error) {
-	if len(filters) == 0 {
-		idx := make([]int, len(candidates))
-		for i := range candidates {
-			idx[i] = i
-		}
-		return idx, nil
-	}
-
-	selected := map[int]struct{}{}
-	for _, f := range filters {
-		fl := strings.ToLower(f)
-		var exactIdx []int
-		var subIdx []int
-		var subNames []string
-		for i, c := range candidates {
-			cl := strings.ToLower(c)
-			if cl == fl {
-				exactIdx = append(exactIdx, i)
-			} else if strings.Contains(cl, fl) {
-				subIdx = append(subIdx, i)
-				subNames = append(subNames, c)
-			}
-		}
-		if len(exactIdx) > 0 {
-			for _, i := range exactIdx {
-				selected[i] = struct{}{}
-			}
-			continue
-		}
-		if len(subIdx) == 0 {
-			continue
-		}
-		if len(subIdx) > 1 {
-			return nil, fmt.Errorf("%s '%s' is ambiguous: matched '%s' — use exact name",
-				flag, f, strings.Join(subNames, "', '"))
-		}
-		selected[subIdx[0]] = struct{}{}
-	}
-
-	out := make([]int, 0, len(selected))
-	for i := range candidates {
-		if _, ok := selected[i]; ok {
-			out = append(out, i)
+	for _, i := range roleIdx {
+		if len(scopeFilters) == 0 || inScope[i] {
+			out = append(out, assignments[i])
 		}
 	}
 	return out, nil
@@ -416,7 +272,7 @@ func matchesAny(s string, filters []string) bool {
 
 // matchBest returns true if s matches any filter using exact-first, substring-fallback policy.
 // Returns an ambiguity error if multiple substring matches exist and no exact match was found.
-// This is a per-candidate check; for global policy use selectByFilter.
+// This is a per-candidate check; for global policy use resolve.Select.
 func matchBest(s string, filters []string) (bool, error) {
 	if len(filters) == 0 {
 		return true, nil

@@ -311,7 +311,7 @@ On enterprise tenants with deep hierarchies, individual nodes consistently time 
 | `pim search` (headless) | ✓ — user expects latency; warnings go to stderr |
 | TUI render / dashboard | ✗ — stalls UI thread |
 | Favorite 1–9 shortcut | ✗ — stalls for 15s × N timed-out nodes |
-| `--headless` activation | ✓ — blocks shell, user accepts latency |
+| `--headless` activation | ✓ — only when several MG eligibilities grant the role; blocks shell |
 
 The safe interactive contract: favorites carry pre-resolved `scope` + `schedule_id`.
 No MG expansion is needed at activation time when these fields are set.
