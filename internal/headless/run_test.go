@@ -17,8 +17,9 @@ import (
 )
 
 type mockClient struct {
-	user          *azure.User
-	userErr       error
+	principalErr  error
+	principalHits int
+	principals    []string
 	active        []azure.ActiveAssignment
 	activeErr     error
 	eligible      []azure.Role
@@ -35,8 +36,9 @@ type mockClient struct {
 	mgParents     map[string]map[string]string
 }
 
-func (m *mockClient) GetCurrentUser(_ context.Context) (*azure.User, error) {
-	return m.user, m.userErr
+func (m *mockClient) PrincipalID(_ context.Context) (string, error) {
+	m.principalHits++
+	return "uid-1", m.principalErr
 }
 
 func (m *mockClient) GetActiveAssignments(_ context.Context) ([]azure.ActiveAssignment, error) {
@@ -49,6 +51,7 @@ func (m *mockClient) GetEligibleRoles(_ context.Context) ([]azure.Role, error) {
 
 func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error) {
 	m.activated = append(m.activated, targetScope)
+	m.principals = append(m.principals, principalID)
 	if m.activateErr != nil {
 		return azure.Outcome{}, m.activateErr
 	}
@@ -66,6 +69,7 @@ func (m *mockClient) ActivateRole(_ context.Context, role azure.Role, principalI
 }
 
 func (m *mockClient) DeactivateRole(_ context.Context, assignment azure.ActiveAssignment, principalID string) (*azure.ScheduleResponse, error) {
+	m.principals = append(m.principals, principalID)
 	if m.deactivateErr != nil {
 		return nil, m.deactivateErr
 	}
@@ -113,8 +117,46 @@ func captureOutput(t *testing.T, fn func(w io.Writer) error) (string, error) {
 	return string(out), fnErr
 }
 
+func TestDispatchResolvesIdentityOnlyWhenACommandSendsIt(t *testing.T) {
+	errIdentity := errors.New("no identity")
+	tests := []struct {
+		name           string
+		cfg            app.Config
+		principalErr   error
+		wantHits       int
+		wantPrincipals []string
+	}{
+		{"status", app.Config{Command: app.CmdStatus}, errIdentity, 0, nil},
+		{"no command", app.Config{}, errIdentity, 0, nil},
+		{"search", app.Config{Command: app.CmdSearch}, errIdentity, 0, nil},
+		{"activate", app.Config{Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}}, nil, 1, []string{"uid-1"}},
+		{"deactivate", app.Config{Command: app.CmdDeactivate, Roles: []string{"Reader"}}, nil, 1, []string{"uid-1"}},
+		{"activate without identity", app.Config{Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}}, errIdentity, 1, nil},
+		{"deactivate without identity", app.Config{Command: app.CmdDeactivate, Roles: []string{"Reader"}}, errIdentity, 1, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &mockClient{
+				principalErr: tc.principalErr,
+				eligible:     []azure.Role{eligibleRole("Reader", testSub, "my-subscription")},
+				active:       []azure.ActiveAssignment{{RoleName: "Reader", Scope: testSub, EndDateTime: "2099-01-01T00:00:00Z"}},
+			}
+			err := dispatch(t.Context(), newTestApp(t, tc.cfg), client, io.Discard, io.Discard)
+			wantErr := tc.wantHits > 0 && tc.principalErr != nil
+			if errors.Is(err, errIdentity) != wantErr || (!wantErr && err != nil) {
+				t.Errorf("err = %v, want identity error = %v", err, wantErr)
+			}
+			if client.principalHits != tc.wantHits {
+				t.Errorf("PrincipalID calls = %d, want %d", client.principalHits, tc.wantHits)
+			}
+			if !slices.Equal(client.principals, tc.wantPrincipals) {
+				t.Errorf("principals sent = %q, want %q", client.principals, tc.wantPrincipals)
+			}
+		})
+	}
+}
+
 func TestRunActivate(t *testing.T) {
-	user := &azure.User{ID: "uid-1", UserPrincipalName: "user@example.com"}
 	eligibleRole := azure.Role{
 		RoleName:              "Contributor",
 		Scope:                 "/subscriptions/sub-1",
@@ -137,7 +179,7 @@ func TestRunActivate(t *testing.T) {
 				TimeStr:       "1h",
 				Justification: "need access",
 			},
-			client:  &mockClient{user: user},
+			client:  &mockClient{},
 			wantErr: "requires",
 		},
 		{
@@ -150,7 +192,6 @@ func TestRunActivate(t *testing.T) {
 				Justification: "need access",
 			},
 			client: &mockClient{
-				user:     user,
 				eligible: []azure.Role{eligibleRole},
 			},
 			wantErr: "no eligible roles",
@@ -165,7 +206,6 @@ func TestRunActivate(t *testing.T) {
 				Justification: "need access",
 			},
 			client: &mockClient{
-				user:     user,
 				eligible: []azure.Role{eligibleRole},
 			},
 			wantOut: "Activated:",
@@ -176,7 +216,7 @@ func TestRunActivate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t, tc.cfg)
 			out, err := captureOutput(t, func(w io.Writer) error {
-				return runActivate(context.Background(), a, tc.client, user, w)
+				return runActivate(context.Background(), a, tc.client, "uid-1", w)
 			})
 			if tc.wantErr != "" {
 				if err == nil {
@@ -198,7 +238,6 @@ func TestRunActivate(t *testing.T) {
 }
 
 func TestRunDeactivate(t *testing.T) {
-	user := &azure.User{ID: "uid-1"}
 	activeAssignment := azure.ActiveAssignment{
 		RoleName:         "Contributor",
 		Scope:            "/subscriptions/sub-1",
@@ -219,7 +258,7 @@ func TestRunDeactivate(t *testing.T) {
 			cfg: app.Config{
 				Command: app.CmdDeactivate,
 			},
-			client:  &mockClient{user: user, active: []azure.ActiveAssignment{activeAssignment}},
+			client:  &mockClient{active: []azure.ActiveAssignment{activeAssignment}},
 			wantErr: "--headless deactivate requires",
 		},
 		{
@@ -229,7 +268,6 @@ func TestRunDeactivate(t *testing.T) {
 				Roles:   []string{"Owner"},
 			},
 			client: &mockClient{
-				user:   user,
 				active: []azure.ActiveAssignment{activeAssignment},
 			},
 			wantErr: "no active assignments match",
@@ -241,7 +279,6 @@ func TestRunDeactivate(t *testing.T) {
 				Roles:   []string{"Contributor"},
 			},
 			client: &mockClient{
-				user:   user,
 				active: []azure.ActiveAssignment{activeAssignment},
 			},
 			wantOut: "Deactivated:",
@@ -252,7 +289,7 @@ func TestRunDeactivate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t, tc.cfg)
 			out, err := captureOutput(t, func(w io.Writer) error {
-				return runDeactivate(context.Background(), a, tc.client, user, w)
+				return runDeactivate(context.Background(), a, tc.client, "uid-1", w)
 			})
 			if tc.wantErr != "" {
 				if err == nil {
@@ -274,7 +311,6 @@ func TestRunDeactivate(t *testing.T) {
 }
 
 func TestRunDeactivateYesFlag(t *testing.T) {
-	user := &azure.User{ID: "uid-1"}
 	activeAssignment := azure.ActiveAssignment{
 		RoleName:         "Contributor",
 		Scope:            "/subscriptions/sub-1",
@@ -288,12 +324,11 @@ func TestRunDeactivateYesFlag(t *testing.T) {
 		Yes:     true,
 	})
 	client := &mockClient{
-		user:   user,
 		active: []azure.ActiveAssignment{activeAssignment},
 	}
 
 	out, err := captureOutput(t, func(w io.Writer) error {
-		return runDeactivate(context.Background(), a, client, user, w)
+		return runDeactivate(context.Background(), a, client, "uid-1", w)
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -304,18 +339,16 @@ func TestRunDeactivateYesFlag(t *testing.T) {
 }
 
 func TestRunDeactivateClientError(t *testing.T) {
-	user := &azure.User{ID: "uid-1"}
 	a := newTestApp(t, app.Config{
 		Command: app.CmdDeactivate,
 		Roles:   []string{"Contributor"},
 	})
 	client := &mockClient{
-		user:      user,
 		activeErr: fmt.Errorf("network error"),
 	}
 
 	_, err := captureOutput(t, func(w io.Writer) error {
-		return runDeactivate(context.Background(), a, client, user, w)
+		return runDeactivate(context.Background(), a, client, "uid-1", w)
 	})
 	if err == nil {
 		t.Fatal("want error, got nil")
@@ -326,7 +359,6 @@ func TestRunDeactivateClientError(t *testing.T) {
 }
 
 func TestRunStatus(t *testing.T) {
-	user := &azure.User{ID: "uid-1"}
 	activeAssignment := azure.ActiveAssignment{
 		RoleName:     "Contributor",
 		Scope:        "/subscriptions/sub-1",
@@ -344,7 +376,6 @@ func TestRunStatus(t *testing.T) {
 			name: "no active assignments",
 			cfg:  app.Config{Command: app.CmdStatus},
 			client: &mockClient{
-				user:   user,
 				active: nil,
 			},
 			wantOut: "No active PIM",
@@ -356,7 +387,6 @@ func TestRunStatus(t *testing.T) {
 				Output:  app.OutputJSON,
 			},
 			client: &mockClient{
-				user:   user,
 				active: []azure.ActiveAssignment{activeAssignment},
 			},
 			wantOut: "[",
@@ -368,7 +398,6 @@ func TestRunStatus(t *testing.T) {
 				Output:  app.OutputTable,
 			},
 			client: &mockClient{
-				user:   user,
 				active: []azure.ActiveAssignment{activeAssignment},
 			},
 			wantOut: "ROLE",
@@ -379,7 +408,7 @@ func TestRunStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(t, tc.cfg)
 			out, err := captureOutput(t, func(w io.Writer) error {
-				return runStatus(context.Background(), a, tc.client, user, w)
+				return runStatus(context.Background(), a, tc.client, w)
 			})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -392,17 +421,15 @@ func TestRunStatus(t *testing.T) {
 }
 
 func TestRunStatusJSONValid(t *testing.T) {
-	user := &azure.User{ID: "uid-1"}
 	a := newTestApp(t, app.Config{Command: app.CmdStatus, Output: app.OutputJSON})
 	client := &mockClient{
-		user: user,
 		active: []azure.ActiveAssignment{
 			{RoleName: "Owner", Scope: "/subscriptions/sub-1", ScopeDisplay: "Sub 1"},
 		},
 	}
 
 	out, err := captureOutput(t, func(w io.Writer) error {
-		return runStatus(context.Background(), a, client, user, w)
+		return runStatus(context.Background(), a, client, w)
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -452,7 +479,6 @@ func eligibleRole(name, scope, display string) azure.Role {
 }
 
 func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
-	user := &azure.User{ID: "uid-1"}
 	mgReader := eligibleRole("Reader", testMGScope, "My Mgmt Group")
 	subReader := eligibleRole("Reader", testSub, "my-subscription")
 	otherReader := eligibleRole("Reader", "/subscriptions/00000000-0000-0000-0000-000000000001", "my-other-subscription")
@@ -479,8 +505,8 @@ func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
 			a := newTestApp(t, app.Config{
 				Command: app.CmdActivate, Roles: []string{tc.role}, Scopes: tc.scopes, TimeStr: "1h", Justification: "test",
 			})
-			client := &mockClient{user: user, eligible: tc.eligible}
-			err := runActivate(t.Context(), a, client, user, io.Discard)
+			client := &mockClient{eligible: tc.eligible}
+			err := runActivate(t.Context(), a, client, "uid-1", io.Discard)
 			if !slices.Equal(client.activated, tc.want) {
 				t.Errorf("activated %q, want %q", client.activated, tc.want)
 			}
@@ -499,18 +525,16 @@ func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
 
 func TestRunActivateLooksUpSubscriptionAcrossManagementGroups(t *testing.T) {
 	const otherMG = "/providers/Microsoft.Management/managementGroups/my-other-mgmt-group"
-	user := &azure.User{ID: "uid-1"}
 	a := newTestApp(t, app.Config{
 		Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
 	})
 	client := &mockClient{
-		user:     user,
 		eligible: []azure.Role{eligibleRole("Reader", testMGScope, "A"), eligibleRole("Reader", otherMG, "B")},
 		mgSubs: map[string][]azure.Subscription{
 			"my-other-mgmt-group": {{ID: "00000000-0000-0000-0000-000000000000"}},
 		},
 	}
-	if err := runActivate(t.Context(), a, client, user, io.Discard); err != nil {
+	if err := runActivate(t.Context(), a, client, "uid-1", io.Discard); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if want := []string{testSub}; !slices.Equal(client.activated, want) {
@@ -524,7 +548,6 @@ func TestRunActivateLooksUpSubscriptionAcrossManagementGroups(t *testing.T) {
 
 func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
 	const hint = "subscription not confirmed under management group my-mgmt-group, check with pim search: "
-	user := &azure.User{ID: "uid-1"}
 	tests := []struct {
 		name     string
 		code     string
@@ -545,8 +568,8 @@ func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
 			a := newTestApp(t, app.Config{
 				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
 			})
-			client := &mockClient{user: user, eligible: []azure.Role{eligibleRole("Reader", tc.eligible, "A")}, activateErr: apiErr}
-			err := runActivate(t.Context(), a, client, user, io.Discard)
+			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", tc.eligible, "A")}, activateErr: apiErr}
+			err := runActivate(t.Context(), a, client, "uid-1", io.Discard)
 			if !errors.Is(err, apiErr) {
 				t.Fatalf("error %v does not wrap the API error", err)
 			}
@@ -570,7 +593,7 @@ func captureActivate(t *testing.T, a *app.App, client *mockClient) (stdout, stde
 		orig := os.Stderr
 		os.Stderr = w.(*os.File)
 		defer func() { os.Stderr = orig }()
-		stdout, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, client.user, w) })
+		stdout, err = captureOutput(t, func(w io.Writer) error { return runActivate(t.Context(), a, client, "uid-1", w) })
 		return nil
 	})
 	return stdout, stderr, err
@@ -578,7 +601,6 @@ func captureActivate(t *testing.T, a *app.App, client *mockClient) (stdout, stde
 
 func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 	const rg = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/my-rg"
-	user := &azure.User{ID: "uid-1"}
 	tests := []struct {
 		name          string
 		allowWiden    bool
@@ -601,7 +623,7 @@ func TestRunActivateWidensOnlyWithAllowWiden(t *testing.T) {
 				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{rg}, TimeStr: "1h", Justification: "test",
 				Yes: true, AllowWiden: tc.allowWiden,
 			})
-			client := &mockClient{user: user, eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")}, refuseRG: tc.refuseRG}
+			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")}, refuseRG: tc.refuseRG}
 
 			out, stderr, err := captureActivate(t, a, client)
 
@@ -664,7 +686,7 @@ func TestRunActivateReportsTheOutcome(t *testing.T) {
 			a := newTestApp(t, app.Config{
 				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{tc.scope}, TimeStr: "1h", Justification: "test", AllowWiden: true,
 			})
-			client := &mockClient{user: &azure.User{ID: "uid-1"}, eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")},
+			client := &mockClient{eligible: []azure.Role{eligibleRole("Reader", testSub, "my-subscription")},
 				refuseRG: true, outcome: tc.outcome}
 			out, stderr, err := captureActivate(t, a, client)
 			if err != nil {

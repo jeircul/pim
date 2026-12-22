@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -29,6 +31,11 @@ func (staticCredential) GetToken(context.Context, policy.TokenRequestOptions) (a
 // would be counted if the guard let them through.
 func newTestClient(t *testing.T, h http.Handler) *Client {
 	t.Helper()
+	return newTestClientWith(t, staticCredential{}, h)
+}
+
+func newTestClientWith(t *testing.T, cred azcore.TokenCredential, h http.Handler) *Client {
+	t.Helper()
 	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 	tr := srv.Client().Transport.(*http.Transport).Clone()
@@ -38,7 +45,7 @@ func newTestClient(t *testing.T, h http.Handler) *Client {
 		return d.DialContext(ctx, network, addr)
 	}
 	tr.TLSClientConfig.ServerName = "example.com"
-	return &Client{cred: staticCredential{}, httpClient: newHTTPClient(tr)}
+	return newClient(cred, tr)
 }
 
 func TestRedirectToForeignHostIsRefused(t *testing.T) {
@@ -135,7 +142,7 @@ func TestCheckRequestURL(t *testing.T) {
 		wantErr string
 	}{
 		{"arm", armEndpoint + "/subscriptions/x/providers/Microsoft.Authorization/roleAssignmentSchedules?api-version=1", ""},
-		{"graph", graphEndpoint + "/me", ""},
+		{"graph", "https://graph.microsoft.com/v1.0/me", "graph.microsoft.com"},
 		{"userinfo via scope", armEndpoint + "@evil.example/resourceGroups/x", "evil.example"},
 		{"plain http", "http://management.azure.com/subscriptions/x", "not https"},
 		{"other host", "https://evil.example/subscriptions/x", "evil.example"},
@@ -326,6 +333,54 @@ func TestActivateRoleOutcome(t *testing.T) {
 			}
 			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// fakeJWT returns an unsigned token with the given JSON claims.
+func fakeJWT(claims string) string {
+	return "e30." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".sig"
+}
+
+func TestPrincipalID(t *testing.T) {
+	const oid = "00000000-0000-0000-0000-000000000000"
+	tests := []struct {
+		name    string
+		token   string
+		want    string
+		wantErr string
+	}{
+		{"oid claim", fakeJWT(`{"aud":"arm","oid":"` + oid + `"}`), oid, ""},
+		{"base64url characters", fakeJWT(`{"name":"~~~???>>>","oid":"` + oid + `"}`), oid, ""},
+		{"no oid claim", fakeJWT(`{"sub":"my-secret-sub"}`), "", "no oid claim"},
+		{"not a JWT", "my-secret-token", "", "not a JWT"},
+		{"payload is not base64url", "e30.my-secret-!!.sig", "", "decode access token payload"},
+		{"payload is not JSON", "e30." + base64.RawURLEncoding.EncodeToString([]byte("my-secret")) + ".sig", "", "parse access token claims"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			c := newTestClientWith(t, &countingCredential{token: tc.token, ttl: time.Hour}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				hits.Add(1)
+			}))
+			got, err := c.PrincipalID(t.Context())
+			if got != tc.want {
+				t.Errorf("PrincipalID = %q, want %q", got, tc.want)
+			}
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("PrincipalID err = %v, want nil", err)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("PrincipalID err = %v, want %q", err, tc.wantErr)
+				}
+				if strings.Contains(err.Error(), "my-secret") {
+					t.Errorf("error %q contains token content", err)
+				}
+			}
+			if n := hits.Load(); n != 0 {
+				t.Errorf("server saw %d requests, want 0", n)
 			}
 		})
 	}

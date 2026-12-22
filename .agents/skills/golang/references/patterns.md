@@ -149,10 +149,8 @@ theme.Accent.Render("text")                                   // WRONG — color
 client, err := azure.NewClient(ctx)
 // NewClient chains: AzureCLI → AzurePowerShell → DeviceCode (if PIM_ALLOW_DEVICE_LOGIN=1)
 
-// Get principal ID once at startup:
-user, err := client.GetCurrentUser()
-principalID := user.ID
-// Store principalID in AppModel — do not call GetCurrentUser again per render
+// Get the principal ID from the ARM token, only for a command that sends it:
+principalID, err := client.PrincipalID(ctx)
 ```
 
 ### Passing API functions as dependencies (avoid coupling sub-packages to azure.Client)

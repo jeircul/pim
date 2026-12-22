@@ -93,14 +93,14 @@ accent := ld(lipgloss.Color("#0066cc"), lipgloss.Color("#00ccff"))
 
 ```go
 // Key signatures — memorise these:
-client.GetCurrentUser() (*User, error)
+client.PrincipalID() (string, error)
 client.GetEligibleRoles() ([]Role, error)
 client.GetActiveAssignments(principalID string) ([]ActiveAssignment, error)
 client.ActivateRole(role Role, principalID, justification string, minutes int, targetScope string) (Outcome, error)
 client.DeactivateRole(assignment ActiveAssignment, principalID string) (*ScheduleResponse, error)
 
-// Client has NO User field — call GetCurrentUser() once at startup.
-// Always call ensureTokens() (internal) before HTTP; tokens are lazy-fetched.
+// PrincipalID() reads the oid claim of the ARM token. It sends no request, and pim never calls Graph.
+// armToken() (internal) reads through cachingCredential: in memory only, one az launch per run.
 // Activation (headless and TUI): resolve.Resolve() returns targets at the named scope only.
 // The TUI passes a nil MGLookup, so several MG candidates return AmbiguousError.
 // Use pim search --output toml to get scope = /subscriptions/<guid> for any role.

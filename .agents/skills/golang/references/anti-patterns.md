@@ -60,7 +60,7 @@ if err != nil {
 
 ```go
 // WRONG:
-var currentUser *azure.User  // package-level mutable
+var principalID string  // package-level mutable
 
 // CORRECT — store in AppModel and pass via deps:
 type AppModel struct {
@@ -253,31 +253,24 @@ t.Errorf("parseDurationMinutes(%q) = %d, want %d", input, got, want)
 
 ## Azure client
 
-### Calling GetCurrentUser() per render/request
+### Calling Microsoft Graph for the user's identity
 
 ```go
-// WRONG — network call on every activation or render:
-func (m Model) Init() tea.Cmd {
-    return func() tea.Msg {
-        user, err := m.client.GetCurrentUser()
-        // ...
-    }
-}
+// WRONG — a second token (one more az launch) and one more request:
+GET https://graph.microsoft.com/v1.0/me
 
-// CORRECT — called once in tui.New() at startup; principalID stored in AppModel:
-user, err := a.Client.GetCurrentUser()
-principalID := user.ID  // stored once
+// CORRECT — read from the ARM token; AppModel stores it once from Init():
+principalID, err := m.a.Client.PrincipalID(ctx)
 ```
 
-### Accessing client.User directly
+### Bypassing the token cache
 
 ```go
-// WRONG — Client has no User field:
-m.client.User.ID
+// WRONG — AzureCLICredential starts an az process on every GetToken call:
+client := &Client{cred: chain}
 
-// CORRECT:
-user, err := m.client.GetCurrentUser()
-principalID := user.ID
+// CORRECT — newClient wraps the credential in cachingCredential:
+client := newClient(chain, nil)
 ```
 
 ---

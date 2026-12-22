@@ -19,7 +19,7 @@ import (
 
 // ClientAPI is the subset of azure.Client methods used by headless execution.
 type ClientAPI interface {
-	GetCurrentUser(ctx context.Context) (*azure.User, error)
+	PrincipalID(ctx context.Context) (string, error)
 	GetActiveAssignments(ctx context.Context) ([]azure.ActiveAssignment, error)
 	GetEligibleRoles(ctx context.Context) ([]azure.Role, error)
 	ActivateRole(ctx context.Context, role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error)
@@ -31,28 +31,29 @@ var _ ClientAPI = (*azure.Client)(nil)
 
 // Run executes the requested command without a TUI and returns an exit error if any.
 func Run(ctx context.Context, a *app.App) error {
-	client := a.Client
+	return dispatch(ctx, a, a.Client, os.Stdout, os.Stderr)
+}
 
-	user, err := client.GetCurrentUser(ctx)
-	if err != nil {
-		return fmt.Errorf("get current user: %w", err)
-	}
-
+// dispatch resolves the caller's identity only for commands that send it.
+func dispatch(ctx context.Context, a *app.App, client ClientAPI, out, errOut io.Writer) error {
 	switch a.Config.Command {
-	case app.CmdStatus:
-		return runStatus(ctx, a, client, user, os.Stdout)
-	case app.CmdDeactivate:
-		return runDeactivate(ctx, a, client, user, os.Stdout)
-	case app.CmdActivate:
-		return runActivate(ctx, a, client, user, os.Stdout)
+	case app.CmdActivate, app.CmdDeactivate:
+		principalID, err := client.PrincipalID(ctx)
+		if err != nil {
+			return fmt.Errorf("resolve identity: %w", err)
+		}
+		if a.Config.Command == app.CmdDeactivate {
+			return runDeactivate(ctx, a, client, principalID, out)
+		}
+		return runActivate(ctx, a, client, principalID, out)
 	case app.CmdSearch:
-		return runSearchWithErr(ctx, a, client, os.Stdout, os.Stderr)
+		return runSearchWithErr(ctx, a, client, out, errOut)
 	default:
-		return runStatus(ctx, a, client, user, os.Stdout)
+		return runStatus(ctx, a, client, out)
 	}
 }
 
-func runStatus(ctx context.Context, a *app.App, client ClientAPI, user *azure.User, out io.Writer) error {
+func runStatus(ctx context.Context, a *app.App, client ClientAPI, out io.Writer) error {
 	assignments, err := client.GetActiveAssignments(ctx)
 	if err != nil {
 		return fmt.Errorf("get active assignments: %w", err)
@@ -75,7 +76,7 @@ func runStatus(ctx context.Context, a *app.App, client ClientAPI, user *azure.Us
 	return tw.Flush()
 }
 
-func runDeactivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.User, out io.Writer) error {
+func runDeactivate(ctx context.Context, a *app.App, client ClientAPI, principalID string, out io.Writer) error {
 	if len(a.Config.Roles) == 0 && len(a.Config.Scopes) == 0 && !a.Config.Yes {
 		return fmt.Errorf("--headless deactivate requires --role or --scope; use --yes to deactivate all")
 	}
@@ -109,7 +110,7 @@ func runDeactivate(ctx context.Context, a *app.App, client ClientAPI, user *azur
 
 	var lastErr error
 	for _, assignment := range targets {
-		if _, err := client.DeactivateRole(ctx, assignment, user.ID); err != nil {
+		if _, err := client.DeactivateRole(ctx, assignment, principalID); err != nil {
 			fmt.Fprintf(os.Stderr, "deactivate %s@%s: %v\n", assignment.RoleName, assignment.ScopeDisplay, err)
 			lastErr = err
 			continue
@@ -119,7 +120,7 @@ func runDeactivate(ctx context.Context, a *app.App, client ClientAPI, user *azur
 	return lastErr
 }
 
-func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.User, out io.Writer) error {
+func runActivate(ctx context.Context, a *app.App, client ClientAPI, principalID string, out io.Writer) error {
 	cfg := a.Config
 	if !cfg.HasRoleFilter() {
 		return fmt.Errorf("--headless activate requires --role")
@@ -151,12 +152,12 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 	granted := false
 	for _, target := range targets {
 		scope := target.Scope
-		outcome, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+		outcome, err := client.ActivateRole(ctx, target.Role, principalID, cfg.Justification, minutes, scope)
 		var widen *azure.WidenRequiredError
 		if errors.As(err, &widen) {
 			if cfg.AllowWiden {
 				scope = widen.Wider
-				outcome, err = client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
+				outcome, err = client.ActivateRole(ctx, target.Role, principalID, cfg.Justification, minutes, scope)
 			} else {
 				err = fmt.Errorf("%w; to activate the whole subscription, rerun with --allow-widen", err)
 			}

@@ -87,13 +87,13 @@ type AppModel struct {
 	exitErr         error
 }
 
-// userReadyMsg carries the resolved principal ID from the background user fetch.
+// userReadyMsg carries the principal ID resolved in the background.
 type userReadyMsg struct {
 	principalID string
 	err         error
 }
 
-// New creates the root AppModel. User fetch is deferred to Init().
+// New creates the root AppModel. Init() resolves the user identity.
 func New(a *app.App, ctx context.Context, cancel context.CancelFunc) (AppModel, error) {
 	keys := DefaultKeyMap
 	theme := NewTheme(true)
@@ -115,21 +115,18 @@ func New(a *app.App, ctx context.Context, cancel context.CancelFunc) (AppModel, 
 	}, nil
 }
 
-// Init initialises the active screen and starts the background user fetch.
+// Init initialises the active screen and resolves the user identity in the background.
 func (m AppModel) Init() tea.Cmd {
-	fetchUser := func() tea.Msg {
+	resolveUser := func() tea.Msg {
 		callCtx, callCancel := context.WithTimeout(m.ctx, 30*time.Second)
 		defer callCancel()
-		user, err := m.a.Client.GetCurrentUser(callCtx)
-		if err != nil {
-			return userReadyMsg{err: err}
-		}
-		return userReadyMsg{principalID: user.ID}
+		principalID, err := m.a.Client.PrincipalID(callCtx)
+		return userReadyMsg{principalID: principalID, err: err}
 	}
 	if m.a.Config.Command == "" {
-		return tea.Batch(fetchUser, m.dashboardModel.Init())
+		return tea.Batch(resolveUser, m.dashboardModel.Init())
 	}
-	return fetchUser
+	return resolveUser
 }
 
 // Update routes messages to the active screen and handles global keys.
