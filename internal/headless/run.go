@@ -165,15 +165,6 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, out io.Write
 		scope := target.Scope
 		progressf(os.Stderr, "activating %s @ %s (%d/%d)", target.Role.RoleName, scope, i+1, len(targets))
 		outcome, err := client.ActivateRole(ctx, target.Role, principalID, cfg.Justification, minutes, scope)
-		var widen *azure.WidenRequiredError
-		if errors.As(err, &widen) {
-			if cfg.AllowWiden {
-				scope = widen.Wider
-				outcome, err = client.ActivateRole(ctx, target.Role, principalID, cfg.Justification, minutes, scope)
-			} else {
-				err = fmt.Errorf("%w; to activate the whole subscription, rerun with --allow-widen", err)
-			}
-		}
 		if err != nil {
 			if target.Trusted && isCoverageError(err) {
 				err = fmt.Errorf("subscription not confirmed under management group %s, check with pim search: %w",
@@ -182,9 +173,6 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, out io.Write
 			fmt.Fprintf(os.Stderr, "activate %s@%s: %v\n", target.Role.RoleName, scope, err)
 			lastErr = err
 			continue
-		}
-		if widen != nil {
-			fmt.Fprintf(os.Stderr, "widened: requested %s, %s at %s\n", widen.Requested, outcome, scope)
 		}
 		fmt.Fprintln(out, outcomeLine(outcome, target.Role.RoleName, scope, duration))
 		if !outcome.Granted() {

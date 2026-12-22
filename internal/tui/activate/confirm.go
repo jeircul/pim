@@ -1,7 +1,6 @@
 package activate
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -41,7 +40,6 @@ type itemStatus int
 const (
 	statusPending itemStatus = iota
 	statusRunning
-	statusNeedsWiden // Azure refused targetScope; the user must answer the y/N prompt
 	statusDone
 	statusFailed
 )
@@ -62,9 +60,6 @@ type Confirm struct {
 	justification string
 	principalID   string
 	submitted     bool
-	asking        []int // items in statusNeedsWiden, oldest first, so the shown prompt never changes
-	width         int
-	height        int
 	activateFunc  func(role azure.Role, principalID, justification string, minutes int, targetScope string) (azure.Outcome, error)
 }
 
@@ -96,29 +91,17 @@ func (m Confirm) Init() tea.Cmd { return nil }
 // Update handles messages.
 func (m Confirm) Update(msg tea.Msg) (Confirm, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-
 	case activationResultMsg:
 		m.items[msg.idx].err = msg.err
-		var widen *azure.WidenRequiredError
-		switch {
-		case errors.As(msg.err, &widen):
-			m.items[msg.idx].status = statusNeedsWiden
-			m.asking = append(m.asking, msg.idx)
-		case msg.err != nil:
+		if msg.err != nil {
 			m.items[msg.idx].status = statusFailed
-		default:
+		} else {
 			m.items[msg.idx].status = statusDone
 			m.items[msg.idx].outcome = msg.outcome
 		}
 		return m, m.finish()
 
 	case tea.KeyPressMsg:
-		if len(m.asking) > 0 {
-			return m.answerWiden(msg)
-		}
 		if m.submitted {
 			break
 		}
@@ -145,29 +128,6 @@ func (m Confirm) Update(msg tea.Msg) (Confirm, tea.Cmd) {
 		return m, cmd
 	}
 
-	return m, nil
-}
-
-// answerWiden applies a key press to the shown y/N prompt. Only y activates the
-// wider scope.
-func (m Confirm) answerWiden(msg tea.KeyPressMsg) (Confirm, tea.Cmd) {
-	i := m.asking[0]
-	switch msg.String() {
-	case "y", "Y":
-		var widen *azure.WidenRequiredError
-		if !errors.As(m.items[i].err, &widen) {
-			return m, nil
-		}
-		m.asking = m.asking[1:]
-		m.items[i].targetScope = widen.Wider
-		m.items[i].err = nil
-		m.items[i].status = statusRunning
-		return m, m.runActivation(i)
-	case "n", "N", "enter", "esc", "q":
-		m.asking = m.asking[1:]
-		m.items[i].status = statusFailed
-		return m, m.finish()
-	}
 	return m, nil
 }
 
@@ -222,10 +182,6 @@ func (m Confirm) View() string {
 	dur := azure.FormatDuration(m.minutes)
 	sb.WriteString(m.theme.Title.Render(fmt.Sprintf("Activating %s for %s:", pluralf(len(m.items), "role"), dur)) + "\n\n")
 
-	if len(m.asking) > 0 {
-		sb.WriteString(m.renderWidenPrompt(m.items[m.asking[0]]) + "\n\n")
-	}
-
 	for _, it := range m.items {
 		scope := azure.DefaultScopeDisplay(it.targetScope, "")
 
@@ -233,8 +189,6 @@ func (m Confirm) View() string {
 		switch it.status {
 		case statusRunning:
 			statusStr = m.spinner.View() + " pending"
-		case statusNeedsWiden:
-			statusStr = m.theme.DangerText.Render("refused")
 		case statusDone:
 			statusStr = m.theme.Subtle.Render(it.outcome.String())
 			if it.outcome.Granted() {
@@ -264,15 +218,6 @@ func (m Confirm) View() string {
 	}
 
 	return sb.String()
-}
-
-func (m Confirm) renderWidenPrompt(it activationItem) string {
-	var widen *azure.WidenRequiredError
-	if !errors.As(it.err, &widen) {
-		return ""
-	}
-	return m.theme.DangerText.Width(m.width).Render(fmt.Sprintf("Azure refused %s at %s. Activate on the whole subscription %s? y/N",
-		it.role.RoleName, widen.Requested, widen.Wider))
 }
 
 func pluralf(n int, noun string) string {

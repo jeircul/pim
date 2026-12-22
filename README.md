@@ -147,7 +147,6 @@ pim checks the values of `--time` and `--output` on every command except `update
 | `--justification`, `-j <text>` | `activate` | reason for the activation |
 | `--yes`, `-y` | `activate`, `deactivate --headless` | `activate`: submit without the confirm step. `deactivate --headless`: deactivate all when no filter is set |
 | `--headless` | `activate`, `deactivate`, `status` | run without the TUI |
-| `--allow-widen` | only `activate --headless` | activate the whole subscription [when Azure refuses a resource group](#-when-azure-refuses-a-resource-group) |
 | `--output`, `-o <format>` | `search`, `status --headless` | `search`: `table`, `json` or `toml`. `status`: `table` or `json` |
 | `--mg <name>` | only `search` | limit the search to a management group (ID or display name) |
 | `--check` | only `update` | report the newest release, change nothing |
@@ -191,6 +190,7 @@ pim search my-subscription --output toml   # favorites for config.toml
 - A name shared by several scopes is an error. Use the ARM path.
 - One `--scope` that matches nothing fails the whole command, and nothing activates.
 - A resource group or resource that only a management group eligibility covers activates at that exact scope. Name it by its ARM path.
+- If Azure refuses the named scope, the command fails. pim never activates a wider scope instead.
 - A subscription that you reach through a management group has no name match. Get its GUID from `pim search`.
 
 **`--scope` in `pim deactivate --headless`**: a subscription GUID or an ARM path matches active assignments at or under that path. A management group ID or path matches only assignments at that management group, not at the subscriptions in it. A path that names no subscription or management group, such as `/subscriptions`, matches nothing. Otherwise pim matches display names, by the same rule as `--role`.
@@ -203,16 +203,7 @@ pim search my-subscription --output toml   # favorites for config.toml
 - With `--yes`, a `--scope` that the headless rules refuse activates nothing. pim prints the error and exits `1`. A dashboard shortcut shows the same error on the dashboard.
 - A favorite or recent entry uses its own role, scope, duration and justification, not the flags. The wizard asks for a field that the entry leaves blank.
 - The scope tree follows the same rules.
-- If Azure refuses a resource group, the wizard asks before it uses the whole subscription. `--yes` does not answer that question.
-
-### 🚧 When Azure refuses a resource group
-
-Azure can refuse an activation at a resource group, or at a resource in one. You often have no read access there before the role is active. If you can, activate `Reader` on the subscription first, and then retry the resource group. pim never retries at the subscription by itself.
-
-- **Headless**: the command fails, names the refused scope and the subscription, and exits `1`. Add `--allow-widen` to activate at the whole subscription in that case. pim then prints `widened: requested <resource group>, activated at <subscription>` to stderr. If Azure did not activate the role at once, the line shows the outcome from the table above instead of `activated`.
-- **TUI**: the wizard asks `Activate on the whole subscription <subscription>? y/N`. Only `y` activates. `n`, Enter, Esc or `q` mark the activation as failed; other keys are ignored.
-
-Recent activations record the scope that pim activated.
+- If Azure refuses an activation, the confirm step shows the error. pim never tries a wider scope.
 
 ## 🐚 Shell completions
 

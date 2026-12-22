@@ -73,7 +73,7 @@ func newWizard(t *testing.T, deps Deps, roles ...azure.Role) *wizardRun {
 		repeat := slices.Contains(run.calls, call)
 		run.calls = append(run.calls, call)
 		if run.refuseRG && azure.IsResourceGroupScope(targetScope) {
-			return azure.Outcome{}, &azure.WidenRequiredError{Requested: targetScope, Wider: sub0, Err: errors.New("refused")}
+			return azure.Outcome{}, errors.New("refused")
 		}
 		if repeat {
 			return azure.Outcome{Kind: azure.OutcomeAlreadyActive}, nil
@@ -269,93 +269,34 @@ func TestBackAfterSubmitKeepsTheConfirmStep(t *testing.T) {
 	}
 }
 
-func TestRefusedResourceGroupAsksBeforeItWidens(t *testing.T) {
+func TestRefusedResourceGroupFailsAtTheNamedScope(t *testing.T) {
 	const rg = sub0 + "/resourcegroups/my-rg"
 	role := eligible("Reader", sub0, "my-subscription")
-	prompt := "Azure refused Reader at " + rg + ". Activate on the whole subscription " + sub0 + "? y/N"
-	atRG, atSub := role.EligibilityScheduleID+" > "+rg, role.EligibilityScheduleID+" > "+sub0
-
-	tests := []struct {
-		name       string
-		key        tea.KeyPressMsg
-		wantCalls  []string
-		wantScope  string
-		wantFailed bool
-	}{
-		{"y", tea.KeyPressMsg{Code: 'y', Text: "y"}, []string{atRG, atSub}, sub0, false},
-		{"n", tea.KeyPressMsg{Code: 'n', Text: "n"}, []string{atRG}, rg, true},
-		{"esc", tea.KeyPressMsg{Code: tea.KeyEscape}, []string{atRG}, rg, true},
-		{"enter", tea.KeyPressMsg{Code: tea.KeyEnter}, []string{atRG}, rg, true},
-		{"q", tea.KeyPressMsg{Code: 'q', Text: "q"}, []string{atRG}, rg, true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, autoSubmit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("AutoSubmit %v", autoSubmit), func(t *testing.T) {
 			deps := submitDeps("Reader", rg)
-			deps.AutoSubmit = false
+			deps.AutoSubmit = autoSubmit
 			deps.Silent = true
-			run := startWizard(t, deps, role)
+			run := newWizard(t, deps, role)
 			run.refuseRG = true
-			run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
-			run.send(tea.KeyPressMsg{Code: 'x', Text: "x"})
-			if view := run.View(); !strings.Contains(view, prompt) || run.results != nil || !slices.Equal(run.calls, []string{atRG}) {
-				t.Fatalf("calls = %q, results = %+v; want one call and the prompt %q:\n%s", run.calls, run.results, prompt, view)
+			run.send(roleListLoadMsg{roles: []azure.Role{role}})
+			if !autoSubmit {
+				run.send(tea.KeyPressMsg{Code: tea.KeyEnter})
 			}
 
-			run.send(tc.key)
-			if !slices.Equal(run.calls, tc.wantCalls) {
-				t.Errorf("Activate calls = %q, want %q", run.calls, tc.wantCalls)
+			if want := []string{role.EligibilityScheduleID + " > " + rg}; !slices.Equal(run.calls, want) {
+				t.Errorf("Activate calls = %q, want %q", run.calls, want)
 			}
-			if len(run.results) != 1 || run.results[0].Scope != tc.wantScope || (run.results[0].Err != nil) != tc.wantFailed {
-				t.Errorf("results = %+v, want one at %s, failed = %v", run.results, tc.wantScope, tc.wantFailed)
+			if len(run.results) != 1 || run.results[0].Scope != rg || run.results[0].Err == nil {
+				t.Errorf("results = %+v, want one failure at %s", run.results, rg)
 			}
-			recents := run.deps.Store.RecentActivations()
-			if tc.wantFailed && len(recents) != 0 || !tc.wantFailed && (len(recents) != 1 || recents[0].Scope != tc.wantScope) {
-				t.Errorf("recents = %+v, want only a successful activation at %s", recents, tc.wantScope)
+			if recents := run.deps.Store.RecentActivations(); len(recents) != 0 {
+				t.Errorf("recents = %+v, want none", recents)
+			}
+			if view := run.View(); !strings.Contains(view, "failed: refused") {
+				t.Errorf("want the error in the view:\n%s", view)
 			}
 		})
-	}
-}
-
-func TestAutoSubmitDoesNotAnswerTheWidenPrompt(t *testing.T) {
-	const rg = sub0 + "/resourcegroups/my-rg"
-	role := eligible("Reader", sub0, "my-subscription")
-	deps := submitDeps("Reader", rg)
-	deps.Silent = true
-	run := newWizard(t, deps, role)
-	run.refuseRG = true
-	run.send(roleListLoadMsg{roles: []azure.Role{role}})
-
-	if want := []string{role.EligibilityScheduleID + " > " + rg}; !slices.Equal(run.calls, want) || run.results != nil {
-		t.Errorf("calls = %q, results = %+v; want only %q and no result", run.calls, run.results, want)
-	}
-	if view := run.View(); !strings.Contains(view, "whole subscription "+sub0+"? y/N") {
-		t.Errorf("view has no prompt:\n%s", view)
-	}
-}
-
-func TestWidenPromptKeepsTheOldestRefusal(t *testing.T) {
-	role := eligible("Reader", sub0, "my-subscription")
-	var items []activationItem
-	for _, name := range []string{"rg-a", "rg-b"} {
-		items = append(items, activationItem{role: role, targetScope: sub0 + "/resourcegroups/" + name, status: statusRunning})
-	}
-	m := NewConfirm(styles.NewTheme(true), styles.DefaultKeyMap, items, 60, "test", "p",
-		func(azure.Role, string, string, int, string) (azure.Outcome, error) { return azure.Outcome{}, nil })
-	m.submitted = true
-	refuse := func(i int) activationResultMsg {
-		return activationResultMsg{idx: i, err: &azure.WidenRequiredError{Requested: items[i].targetScope, Wider: sub0, Err: errors.New("refused")}}
-	}
-	m, _ = m.Update(refuse(1))
-	m, _ = m.Update(refuse(0))
-	if view := m.View(); !strings.Contains(view, "rg-b. Activate") {
-		t.Fatalf("the prompt changed before an answer:\n%s", view)
-	}
-	m, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	if m.items[1].targetScope != sub0 || m.items[0].targetScope == sub0 {
-		t.Errorf("targets = %q, %q; want only the second at %s", m.items[0].targetScope, m.items[1].targetScope, sub0)
-	}
-	if view := m.View(); !strings.Contains(view, "rg-a. Activate") {
-		t.Errorf("no prompt for the other refusal:\n%s", view)
 	}
 }
 
@@ -371,8 +312,8 @@ func TestScopeTreePick(t *testing.T) {
 		wantStep wizardStep
 		view     string
 	}{
-		{"resource group under a management group", readerMG, rg, []string{rg}, stepConfirm, "Activate on the whole subscription " + sub0 + "? y/N"},
-		{"resource group under a subscription", readerSub, rg, []string{rg}, stepConfirm, "Activate on the whole subscription " + sub0 + "? y/N"},
+		{"resource group under a management group", readerMG, rg, []string{rg}, stepConfirm, "failed: refused"},
+		{"resource group under a subscription", readerSub, rg, []string{rg}, stepConfirm, "failed: refused"},
 		{"subscription under a management group", readerMG, sub0, []string{sub0}, stepConfirm, "activated"},
 		{"child management group", readerMG, mgB, []string{mgB}, stepConfirm, "activated"},
 	}
@@ -456,29 +397,6 @@ func TestWizardReportsTheOutcome(t *testing.T) {
 				t.Errorf("recorded %d activations, want a record = %v", n, tc.wantRecord)
 			}
 		})
-	}
-}
-
-func TestTwoRefusedResourceGroupsWidenedToOneSubscription(t *testing.T) {
-	deps := submitDeps("Reader", sub0+"/resourcegroups/rg-a")
-	deps.ScopeFilter = append(deps.ScopeFilter, sub0+"/resourcegroups/rg-b")
-	role := eligible("Reader", sub0, "my-subscription")
-	run := newWizard(t, deps, role)
-	run.refuseRG = true
-	run.send(roleListLoadMsg{roles: []azure.Role{role}})
-	for range 2 {
-		run.send(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	}
-	if len(run.results) != 2 {
-		t.Fatalf("results = %+v, want two", run.results)
-	}
-	for i, want := range []azure.OutcomeKind{azure.OutcomeActivated, azure.OutcomeAlreadyActive} {
-		if r := run.results[i]; r.Err != nil || r.Scope != sub0 || r.Outcome.Kind != want {
-			t.Errorf("result %d = %+v, want outcome %d at %s", i, r, want, sub0)
-		}
-	}
-	if recents := run.deps.Store.RecentActivations(); len(recents) != 1 {
-		t.Errorf("recents = %+v, want one", recents)
 	}
 }
 
