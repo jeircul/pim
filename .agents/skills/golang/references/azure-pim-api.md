@@ -183,7 +183,7 @@ not returned. Always use the tenant-wide `roleEligibilitySchedules?$filter=asTar
 and pass the resulting `id` through unchanged.
 
 > **Limitation**: Azure refuses activation at an RG when the user lacks
-> `resourceGroups/read` there. That permission comes only with the activation. The client
+> `resourceGroups/read` there. An active `Reader` on the subscription gives that access. The client
 > returns `*WidenRequiredError` and never changes the scope. See section 8.
 
 ---
@@ -260,15 +260,17 @@ graphEndpoint                     = "https://graph.microsoft.com/v1.0"
 ## 8. RG-scope activation limitation and `WidenRequiredError`
 
 Azure checks access at the target RG scope **before** it processes a PIM
-`roleAssignmentScheduleRequests` PUT. The user gets that access only from the activation, so
-RG-scope activation fails without a pre-existing assignment.
+`roleAssignmentScheduleRequests` PUT. Without read access there, the PUT fails. With read access
+from another active assignment, the PUT works and grants the role at the RG only. The link to read
+access is an inference from the two live tests on a subscription eligibility below.
 
-### Symptoms
+### Observed responses
 
 | Eligibility | Request | Response |
 |---|---|---|
 | Management group | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 403 `AuthorizationFailed`** for action `Microsoft.Resources/subscriptions/resourceGroups/read` |
 | Subscription | PUT `{rgScope}/…/roleAssignmentScheduleRequests/{uuid}` | **HTTP 400 `InsufficientPermissions`**: "The requestor ... does not have permissions for this request" (live test, 2026-12-22) |
+| Subscription | the same PUT, while `Reader` is active on the subscription | **Accepted**: the role is active at the RG, and not at the subscription (live test, 2026-12-22) |
 | Subscription | the same PUT, RG does not exist | **HTTP 404 `ResourceGroupNotFound`** (control for the live test) |
 | Any | PUT any scope | **HTTP 400 `PendingRoleAssignmentRequest`**: a request is already open; `OutcomeAlreadyRequested` |
 
@@ -294,7 +296,7 @@ grants the role on the whole subscription, so only the user may choose it:
 |---|---|
 | Bare GUID for `linkedRoleEligibilityScheduleId` | HTTP 400 |
 | Re-query `roleEligibilityScheduleInstances` at child scope | Returns empty — inherited MG eligibilities not visible |
-| Keep full ARM path for `linkedRoleEligibilityScheduleId` (correct) but PUT at RG scope | HTTP 403 (Azure pre-check, not a request body issue) |
+| Keep full ARM path for `linkedRoleEligibilityScheduleId` (correct) but PUT at RG scope with no read access there | HTTP 403 (Azure pre-check, not a request body issue) |
 
 ---
 
