@@ -182,9 +182,10 @@ See `.agents/skills/golang/references/mg-search.md` for the full design referenc
 
 - Standard library only. Never add a self-update or sigstore module.
 - The archive must match its line in `pim_checksums.txt`. No flag skips this.
-- With a `cosign` on `PATH` that runs, pim verifies the Sigstore bundle. A failed check or a missing bundle stops the update. `cosignArgs` names the exact certificate identity of the tag, so a checksum file signed for another tag fails.
-- No cosign, or one whose `cosign version` fails (a mise shim without a version), gives one stderr note, and the update continues.
+- With a `cosign` on `PATH` that runs, pim verifies the Sigstore bundle. A failed check or a missing bundle stops the update. `cosignArgs` names the exact certificate identity of the tag, so a checksum file signed for another tag fails. It passes `--new-bundle-format` only to cosign 1 and 2: cosign 2.4.1 needs the flag, cosign 3 deprecates it, and an unknown version gets no flag.
+- No cosign, or one whose `cosign version` fails (a mise shim without a version), gives one stderr note with the first line of its output, and the update continues.
 - Only a release build updates itself. A version that `parseVersion` refuses (`dev`, `git describe` output) is an error. `--check` still prints the newest release.
+- Without `--pre`, a dev tag that GitHub marks as latest is refused.
 - Never write into the running executable. pim writes a new file in the same directory, then renames it. Windows first renames `pim.exe` to `pim.exe.old`, and the next `pim update` deletes that file.
 - Build download URLs from the validated tag. The API JSON is untrusted: read only `tag_name` and `draft` from it.
 - Version order is not semver: `X.Y.Z < X.Y.Z-dev.N < X.Y.Z+1`, because `release:dev` counts commits after the stable tag. `scripts/install.ps1` sorts the same way.

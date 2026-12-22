@@ -42,7 +42,7 @@ pim update --pre     # include pre-releases
 ```
 
 - pim checks the archive against `pim_checksums.txt`, and changes nothing on a mismatch.
-- When `cosign` is on `PATH` and runs, pim also checks the signature. A failed check stops the update. Without cosign, pim prints a note and continues.
+- When `cosign` (2.4.1 or later) is on `PATH` and runs, pim also checks the signature. A failed check stops the update. Without cosign, pim prints a note and continues.
 - pim never replaces a build with an older release. A pre-release such as `vX.Y.Z-dev.N-gSHA` is newer than `vX.Y.Z`.
 - On Windows, the previous binary stays as `pim.exe.old` until the next `pim update`.
 - A build from source does not update itself. Use the install script.

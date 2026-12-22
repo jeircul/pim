@@ -1,6 +1,7 @@
 package update
 
 import (
+	"archive/tar"
 	"bytes"
 	"os"
 	"path/filepath"
@@ -22,6 +23,13 @@ func TestExtractBinaryNeedsTheExactName(t *testing.T) {
 		if data, err := extractBinary(tc.archive, tc.goos); err == nil {
 			t.Errorf("extractBinary(%s) = %q, want an error", tc.goos, data)
 		}
+	}
+}
+
+func TestExtractBinaryRefusesASymlink(t *testing.T) {
+	archive := tarGzEntry(t, &tar.Header{Name: "pim", Linkname: "/bin/sh", Typeflag: tar.TypeSymlink}, "")
+	if data, err := extractBinary(archive, "linux"); err == nil {
+		t.Errorf("extractBinary of a symlink = %q, want an error", data)
 	}
 }
 

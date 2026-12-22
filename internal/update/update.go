@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,9 +47,9 @@ func Run(ctx context.Context, out, errOut io.Writer, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("locate pim binary: %w", err)
 	}
-	exe, err = filepath.EvalSymlinks(exe)
+	exe, err = resolveExe(exe)
 	if err != nil {
-		return fmt.Errorf("locate pim binary: %w", err)
+		return err
 	}
 	u := updater{
 		client:       http.DefaultClient,
@@ -61,6 +62,15 @@ func Run(ctx context.Context, out, errOut io.Writer, opts Options) error {
 		runCosign:    runCommand,
 	}
 	return u.run(ctx, out, errOut, opts)
+}
+
+// resolveExe follows symlinks, so an update replaces the binary and not a link to it.
+func resolveExe(path string) (string, error) {
+	exe, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("locate pim binary: %w", err)
+	}
+	return exe, nil
 }
 
 func runCommand(ctx context.Context, path string, args ...string) ([]byte, error) {
@@ -128,7 +138,7 @@ type release struct {
 }
 
 // latest returns the newest release tag. Without opts.Pre it is the release that
-// GitHub marks as latest, which is never a pre-release.
+// GitHub marks as latest, and a dev tag there is refused.
 func (u updater) latest(ctx context.Context, opts Options) (string, version, error) {
 	url := u.apiBase + releasesPath + "/latest"
 	if opts.Pre {
@@ -155,12 +165,15 @@ func (u updater) latest(ctx context.Context, opts Options) (string, version, err
 		if !ok || r.Draft || !strings.HasPrefix(r.TagName, "v") {
 			continue
 		}
+		if isDev := v[3] != 0; isDev && !opts.Pre {
+			continue
+		}
 		if tag == "" || less(newest, v) {
 			tag, newest = r.TagName, v
 		}
 	}
 	if tag == "" {
-		return "", version{}, errors.New("GitHub lists no release with a valid version tag")
+		return "", version{}, errors.New("GitHub lists no usable release tag")
 	}
 	return tag, newest, nil
 }
@@ -173,9 +186,9 @@ func (u updater) apply(ctx context.Context, errOut io.Writer, tag, current strin
 		return err
 	}
 
-	cosign, unsigned := u.findCosign(ctx)
+	cosign, major, unsigned := u.findCosign(ctx)
 	if unsigned == "" {
-		if err := u.verifySignature(ctx, cosign, base, tag, current, checksums); err != nil {
+		if err := u.verifySignature(ctx, cosign, major, base, tag, current, checksums); err != nil {
 			return err
 		}
 	}
@@ -207,21 +220,43 @@ func (u updater) apply(ctx context.Context, errOut io.Writer, tag, current strin
 	return replaceExecutable(u.exe, binary, u.goos)
 }
 
-// findCosign returns the path of a cosign that starts, or the reason there is
-// none. A version manager can put a cosign on PATH that only prints an error.
-func (u updater) findCosign(ctx context.Context) (path, missing string) {
+// findCosign returns the path and major version of a cosign that starts, or the
+// reason there is none. A version manager can put a cosign on PATH that only
+// prints an error.
+func (u updater) findCosign(ctx context.Context) (path string, major int, missing string) {
 	path, err := u.lookPath("cosign")
 	if err != nil {
-		return "", "cosign is not on PATH"
+		return "", 0, "cosign is not on PATH"
 	}
-	if _, err := u.runCosign(ctx, path, "version"); err != nil {
-		return "", fmt.Sprintf("%s does not run (%v)", path, err)
+	output, err := u.runCosign(ctx, path, "version")
+	if err != nil {
+		reason := err.Error()
+		if line, _, _ := strings.Cut(strings.TrimSpace(string(output)), "\n"); line != "" {
+			reason += ": " + strings.TrimSpace(line)
+		}
+		return "", 0, fmt.Sprintf("%s does not run (%s)", path, reason)
 	}
-	return path, ""
+	return path, cosignMajor(output), ""
+}
+
+var reCosignVersion = regexp.MustCompile(`(?m)^GitVersion:\s*v(\d+)\.`)
+
+// cosignMajor reads the output of cosign version. It returns 0 when the output
+// names no release version.
+func cosignMajor(output []byte) int {
+	match := reCosignVersion.FindSubmatch(output)
+	if match == nil {
+		return 0
+	}
+	major, err := strconv.Atoi(string(match[1]))
+	if err != nil {
+		return 0
+	}
+	return major
 }
 
 // verifySignature checks the checksum file against its Sigstore bundle.
-func (u updater) verifySignature(ctx context.Context, cosign, base, tag, current string, checksums []byte) error {
+func (u updater) verifySignature(ctx context.Context, cosign string, major int, base, tag, current string, checksums []byte) error {
 	bundle, err := u.get(ctx, base+bundleFile, current, maxChecksums)
 	var status *statusError
 	if errors.As(err, &status) && status.code == http.StatusNotFound {
@@ -241,23 +276,26 @@ func (u updater) verifySignature(ctx context.Context, cosign, base, tag, current
 		return fmt.Errorf("write signature files: %w", err)
 	}
 
-	if output, err := u.runCosign(ctx, cosign, cosignArgs(tag, bundlePath, checksumsPath)...); err != nil {
+	if output, err := u.runCosign(ctx, cosign, cosignArgs(major, tag, bundlePath, checksumsPath)...); err != nil {
 		return fmt.Errorf("signature check: %w\n%s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
 
 // cosignArgs names the exact certificate identity of tag, so a checksum file that
-// was signed for another release fails.
-func cosignArgs(tag, bundle, checksums string) []string {
-	return []string{
-		"verify-blob",
-		"--new-bundle-format",
+// was signed for another release fails. Early cosign 2.4 reads the bundle only with
+// --new-bundle-format, and cosign 3 deprecates that flag.
+func cosignArgs(major int, tag, bundle, checksums string) []string {
+	args := []string{"verify-blob"}
+	if major == 1 || major == 2 {
+		args = append(args, "--new-bundle-format")
+	}
+	return append(args,
 		"--bundle", bundle,
-		"--certificate-identity", "https://github.com/jeircul/pim/.github/workflows/release.yml@refs/tags/" + tag,
+		"--certificate-identity", "https://github.com/jeircul/pim/.github/workflows/release.yml@refs/tags/"+tag,
 		"--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
 		checksums,
-	}
+	)
 }
 
 // checksumFor returns the SHA-256 that the checksum file lists for asset.

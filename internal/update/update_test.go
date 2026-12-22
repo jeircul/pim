@@ -27,10 +27,15 @@ const (
 
 func tarGz(t *testing.T, name, content string) []byte {
 	t.Helper()
+	return tarGzEntry(t, &tar.Header{Name: name, Mode: 0o755, Size: int64(len(content)), Typeflag: tar.TypeReg}, content)
+}
+
+func tarGzEntry(t *testing.T, header *tar.Header, content string) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content)), Typeflag: tar.TypeReg})
+	err := tw.WriteHeader(header)
 	_, writeErr := tw.Write([]byte(content))
 	if err := errors.Join(err, writeErr, tw.Close(), gz.Close()); err != nil {
 		t.Fatal(err)
@@ -278,6 +283,7 @@ func TestLatestPicksTheNewestRelease(t *testing.T) {
 	}{
 		{"pre", Options{Pre: true}, list, "v1.2.3-dev.10-gabc1234"},
 		{"stable", Options{}, `{"tag_name":"v1.2.3"}`, "v1.2.3"},
+		{"dev tag marked latest", Options{}, `{"tag_name":"v1.2.3-dev.1-gabc1234"}`, ""},
 		{"invalid tag", Options{}, `{"tag_name":"v1.2.3/../../evil"}`, ""},
 		{"empty list", Options{Pre: true}, `[]`, ""},
 		{"not JSON", Options{}, `<html>`, ""},
@@ -298,16 +304,20 @@ func TestRunWithCosign(t *testing.T) {
 	fail := errors.New("exit status 1")
 	tests := []struct {
 		name       string
+		versionOut string
+		wantMajor  int
 		versionErr error
 		verifyErr  error
 		noBundle   bool
 		wantErr    string
 		wantNote   string
 	}{
-		{name: "verified"},
+		{name: "verified", versionOut: "cosign: A tool\n\nGitVersion:    v2.6.1\nGitCommit:     abc\n", wantMajor: 2},
+		{name: "verified by cosign 3", versionOut: "GitVersion:    v3.1.7\n", wantMajor: 3},
 		{name: "bad signature", verifyErr: fail, wantErr: "no matching identity"},
 		{name: "no bundle", noBundle: true, wantErr: "release v1.2.3 has no signature bundle"},
-		{name: "cosign does not start", versionErr: fail, wantNote: "signature not checked: /bin/cosign does not run (exit status 1)"},
+		{name: "cosign does not start", versionErr: fail, versionOut: "\nshim ERROR no version set\nmore\n", wantNote: "signature not checked: /bin/cosign does not run (exit status 1: shim ERROR no version set); the checksum matched\n"},
+		{name: "cosign does not start, silent", versionErr: fail, wantNote: "/bin/cosign does not run (exit status 1); the checksum matched\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,14 +329,14 @@ func TestRunWithCosign(t *testing.T) {
 			u.lookPath = func(string) (string, error) { return "/bin/cosign", nil }
 			u.runCosign = func(_ context.Context, path string, args ...string) ([]byte, error) {
 				if args[0] == "version" {
-					return nil, tc.versionErr
+					return []byte(tc.versionOut), tc.versionErr
 				}
 				verified = true
 				checksums := args[len(args)-1]
 				assertFile(t, checksums, string(gh.files["/dl/v1.2.3/"+checksumsFile]))
 				bundle := filepath.Join(filepath.Dir(checksums), bundleFile)
 				assertFile(t, bundle, "bundle")
-				if want := cosignArgs("v1.2.3", bundle, checksums); path != "/bin/cosign" || !slices.Equal(args, want) {
+				if want := cosignArgs(tc.wantMajor, "v1.2.3", bundle, checksums); path != "/bin/cosign" || !slices.Equal(args, want) {
 					t.Errorf("cosign call = %s %v, want %v", path, args, want)
 				}
 				return []byte("no matching identity"), tc.verifyErr
@@ -357,12 +367,51 @@ func TestRunWithCosign(t *testing.T) {
 
 func TestCosignArgsPinTheReleaseTag(t *testing.T) {
 	want := []string{
-		"verify-blob", "--new-bundle-format", "--bundle", "b.json",
+		"verify-blob", "--bundle", "b.json",
 		"--certificate-identity", "https://github.com/jeircul/pim/.github/workflows/release.yml@refs/tags/v1.2.3",
 		"--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "sums.txt",
 	}
-	if got := cosignArgs("v1.2.3", "b.json", "sums.txt"); !slices.Equal(got, want) {
+	if got := cosignArgs(3, "v1.2.3", "b.json", "sums.txt"); !slices.Equal(got, want) {
 		t.Errorf("cosignArgs = %v, want %v", got, want)
+	}
+}
+
+func TestNewBundleFormatOnlyBeforeCosign3(t *testing.T) {
+	for _, tc := range []struct {
+		output string
+		want   bool
+	}{
+		{"cosign: A tool\nGitVersion:    v2.4.1\nGitCommit:     abc\n", true},
+		{"GitVersion:    v2.6.1\r\n", true},
+		{"GitVersion:    v3.0.1\n", false},
+		{"GitVersion:    v10.0.0\n", false},
+		{"GitVersion:    devel\n", false},
+		{"", false},
+	} {
+		args := cosignArgs(cosignMajor([]byte(tc.output)), "v1.2.3", "b.json", "sums.txt")
+		if got := slices.Contains(args, "--new-bundle-format"); got != tc.want {
+			t.Errorf("cosign version %q: --new-bundle-format passed = %v, want %v", tc.output, got, tc.want)
+		}
+	}
+}
+
+func TestRunThroughASymlinkKeepsTheLink(t *testing.T) {
+	_, u := newFixture(t, "linux")
+	target, link := u.exe, filepath.Join(t.TempDir(), "pim")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if u.exe, err = resolveExe(link); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	if err := u.run(t.Context(), &out, &errOut, Options{Current: "1.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, target, newContent)
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Errorf("link points to %q, %v; want %q", got, err, target)
 	}
 }
 
