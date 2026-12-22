@@ -20,7 +20,7 @@ The wizard ends with `WizardDoneMsg`, `WizardFailedMsg` or `WizardCancelMsg`.
 
 - `Wizard` holds one field for each step model. State that spans steps (`treeRoles`, `scopeQueue`, `items`) lives on `Wizard`.
 - `New` builds only the first step. A `start*` function builds each later step when the wizard reaches it.
-- `Deps` injects all I/O as functions. The app layer binds the context in them.
+- `Deps` injects Azure I/O as functions, and the app layer binds the context in them. `Store` is the concrete `*state.Store`.
 
 ## Size
 

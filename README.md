@@ -28,6 +28,7 @@ irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 - `~/.local/bin` (macOS, Linux) or `%LOCALAPPDATA%\Programs\pim` (Windows) must be on `PATH`.
 - Both scripts check the archive against `pim_checksums.txt`, and install nothing on a mismatch.
 - On macOS and Linux, `INSTALL_DIR` sets another directory, and `| bash -s -- vX.Y.Z` installs one version.
+- On Windows, `-InstallDir` sets another directory, `-Version vX.Y.Z` installs one version, and `-Dev` installs the newest pre-release. Pass them with `& ([scriptblock]::Create((irm <url>))) -Dev`.
 
 ### ⬆️ Update
 
@@ -43,7 +44,7 @@ pim update --pre     # include pre-releases
 - On Windows, the previous binary stays as `pim.exe.old` until the next `pim update`.
 - A build from source does not update itself. Use the install script.
 - GitHub limits anonymous requests per IP address. If pim reports the limit, wait or use the install script.
-- A version without `pim update` needs the install script once.
+- v0.10.0 and earlier have no `pim update`: run the install script once.
 
 ### 🔏 Verify a release yourself
 
@@ -83,7 +84,8 @@ Dashboard keys: `a` activate, `s` status, `D` deactivate, `f` favorites, `R` rec
 Flags pre-fill the wizard. The wizard skips a step when the flags answer it:
 
 ```sh
-# Go to the scope tree, when exactly one eligibility has this role name
+# Select the role when exactly one eligibility has this exact name;
+# a subscription or management group role then opens the scope tree
 pim activate --role Reader
 
 # Go to the options step: exact display name of a scope you are eligible at

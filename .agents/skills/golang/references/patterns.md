@@ -21,7 +21,7 @@ func (m Model) Init() tea.Cmd {
 
 - A screen never changes `AppModel.screen`. It sends a message: `DoneMsg`, `CancelMsg` or `ActivateMsg`.
 - `AppModel.Update` handles these messages before it passes the rest to the active screen.
-- Global shortcuts work on the dashboard only. Every other screen owns its keys, `esc` and `q` included.
+- `ctrl+c` quits and `?` toggles the help on every screen. Other global shortcuts work on the dashboard only. Every other screen owns its keys, `esc` and `q` included.
 - A screen with a text field implements `Editing() bool`, so `?` goes to the field and does not open the help.
 
 ### Parallel load

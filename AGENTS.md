@@ -99,7 +99,7 @@ Requests, responses and evidence: `.agents/skills/golang/references/azure-pim-ap
 **Activation**
 
 - `ActivateRole` sends one `SelfActivate` PUT and no read before it. Never add an "is it active" check: it needs read access that the caller may not have yet.
-- Azure refuses a resource group or resource scope when the caller has no read access there. For a subscription or management group eligibility, `ActivateRole` then returns `*azure.WidenRequiredError`. The client **never changes the scope it was given**.
+- Azure refuses a resource group or resource scope when the caller has no read access there. For a subscription or management group eligibility, `ActivateRole` returns `*azure.WidenRequiredError` only on `AuthorizationFailed` or `InsufficientPermissions`; any other code or eligibility gets a plain error. The client **never changes the scope it was given**.
 - Only `--allow-widen` (headless) or `y` at the TUI prompt activates the whole subscription. `--yes` never answers the prompt. Callers report and record the scope `Wider`.
 - A 201 does not mean that the role is active. `ActivateRole` returns an `azure.Outcome` from `properties.status`. A status that ends the request without access is an error; every `Outcome` exits 0.
 - Only `Outcome.Granted()` (activated or pending) records a recent activation and prints `azure.RefreshHint`.
