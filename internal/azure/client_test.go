@@ -72,6 +72,7 @@ func TestRedirectToForeignHostIsRefused(t *testing.T) {
 }
 
 func TestRequestNamesTheVersionInTheUserAgent(t *testing.T) {
+	t.Setenv("AZURE_TENANT_ID", "")
 	c, err := NewClient("1.2.3")
 	if err != nil {
 		t.Fatal(err)

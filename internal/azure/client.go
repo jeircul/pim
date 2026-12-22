@@ -109,6 +109,7 @@ func newClient(cred azcore.TokenCredential, rt http.RoundTripper) *Client {
 		cred:       newCachingCredential(cred),
 		httpClient: newHTTPClient(rt),
 		mgNodes:    map[string]*mgNode{},
+		userAgent:  "pim/dev",
 	}
 }
 
