@@ -1,6 +1,7 @@
 package favorites
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -103,6 +104,17 @@ func TestDeleteRemovesOnlyTheSelectedFavorite(t *testing.T) {
 		m = typeText(m, tc.keys)
 		if got := m.store.Favorites(); !slices.Equal(got, []state.Favorite{tc.want}) || m.cursor != 0 || m.saveErr != nil {
 			t.Errorf("keys %q: favorites = %+v, cursor = %d, error = %v; want only %+v", tc.keys, got, m.cursor, m.saveErr, tc.want)
+		}
+	}
+}
+
+func TestStatusBarsNameEnterOnce(t *testing.T) {
+	ansi := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	list := newTestModel(t)
+	for want, m := range map[string]Model{"enter activate": list, "enter save": typeText(list, "n")} {
+		view := ansi.ReplaceAllString(m.View(), "")
+		if !strings.Contains(view, want) || strings.Count(view, "enter ") != 1 {
+			t.Errorf("view does not name enter once, as %q:\n%s", want, view)
 		}
 	}
 }

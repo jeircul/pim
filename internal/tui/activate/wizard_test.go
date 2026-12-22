@@ -598,8 +598,12 @@ func TestStatusBarHintsNameTheKeysThatWork(t *testing.T) {
 		t.Fatalf("step = %d after enter on the scope tree, want the options", run.step)
 	}
 
-	check(run.Wizard, []string{"enter next", "esc back"}, []string{"q quit"})
+	check(run.Wizard, []string{"enter next", "esc back"}, []string{"q quit", "enter select"})
 	run.send(enter)
+	check(run.Wizard, []string{"enter next"}, []string{"esc back"})
+	if w, _ := run.Update(esc); w.step != stepOptions || !w.options.focusJust {
+		t.Errorf("step = %d after esc in the justification field, want the field to keep the focus", w.step)
+	}
 	run.send(enter)
 	if run.step != stepConfirm {
 		t.Fatalf("step = %d after enter on the options, want the confirm step", run.step)

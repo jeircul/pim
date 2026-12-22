@@ -262,7 +262,7 @@ func (m Model) View() string {
 		if m.saveErr != nil {
 			sb.WriteString(m.theme.DangerText.Render(m.saveErr.Error()) + "\n\n")
 		}
-		hints := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Back}
+		hints := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Back}
 		sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
 			"n new  e edit  x delete  enter activate"))
 
@@ -299,7 +299,7 @@ func (m Model) View() string {
 		if m.saveErr != nil {
 			sb.WriteString(m.theme.DangerText.Render(m.saveErr.Error()) + "\n\n")
 		}
-		hints := []key.Binding{m.keys.Enter, m.keys.Back}
+		hints := []key.Binding{m.keys.Back}
 		sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
 			"tab next field  enter save  esc cancel"))
 

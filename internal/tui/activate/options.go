@@ -225,7 +225,10 @@ func (m Options) View() string {
 		sb.WriteString("\n")
 	}
 
-	hints := []key.Binding{m.keys.Enter, m.keys.Back}
+	var hints []key.Binding
+	if !m.focusJust {
+		hints = append(hints, m.keys.Back)
+	}
 	sb.WriteString(components.RenderStatusBar(m.theme.HelpKey, m.theme.HelpDesc, m.theme.Subtle, hints,
 		"tab switch  ←/→ duration  ↑/↓ recent  enter next"))
 
