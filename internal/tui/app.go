@@ -341,34 +341,18 @@ func (m *AppModel) startWizard(fav *state.Favorite, autoSubmit bool) tea.Cmd {
 	return m.wizardModel.Init()
 }
 
-// wizardDeps merges the CLI flags with fav, which may be nil. The role and scope
-// of fav replace --role and --scope, so an entry activates only what it records.
+// wizardDeps takes the wizard input from fav, or from the CLI flags when fav is
+// nil. A field that fav leaves blank stays blank, so the wizard asks for it.
 func (m *AppModel) wizardDeps(fav *state.Favorite) activate.Deps {
 	cfg := m.a.Config
 	client := m.a.Client
 	ctx := m.ctx
 
-	roleFilter := cfg.Roles
-	scopeFilter := cfg.Scopes
-	timeStr := cfg.TimeStr
-
-	if fav != nil {
-		if fav.Role != "" {
-			roleFilter = []string{fav.Role}
-		}
-		if fav.Scope != "" {
-			scopeFilter = []string{fav.Scope}
-		}
-		if fav.Duration != "" && timeStr == "" {
-			timeStr = fav.Duration
-		}
-	}
-
 	deps := activate.Deps{
 		PrincipalID: m.principalID,
-		RoleFilter:  roleFilter,
-		ScopeFilter: scopeFilter,
-		TimeStr:     timeStr,
+		RoleFilter:  cfg.Roles,
+		ScopeFilter: cfg.Scopes,
+		TimeStr:     cfg.TimeStr,
 		Justific:    cfg.Justification,
 		AutoSubmit:  cfg.Yes,
 		Store:       m.a.Store,
@@ -406,15 +390,21 @@ func (m *AppModel) wizardDeps(fav *state.Favorite) activate.Deps {
 		},
 	}
 
-	if fav != nil && fav.Justification != "" && deps.Justific == "" {
-		deps.Justific = fav.Justification
+	if fav == nil {
+		return deps
 	}
-	if fav != nil && fav.EligibilityScope != "" {
-		deps.EligibilityScope = fav.EligibilityScope
+	deps.RoleFilter = nil
+	if fav.Role != "" {
+		deps.RoleFilter = []string{fav.Role}
 	}
-	if fav != nil && fav.ScheduleID != "" {
-		deps.ScheduleID = fav.ScheduleID
+	deps.ScopeFilter = nil
+	if fav.Scope != "" {
+		deps.ScopeFilter = []string{fav.Scope}
 	}
+	deps.TimeStr = fav.Duration
+	deps.Justific = fav.Justification
+	deps.EligibilityScope = fav.EligibilityScope
+	deps.ScheduleID = fav.ScheduleID
 	return deps
 }
 

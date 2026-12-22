@@ -152,7 +152,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 - A `--scope` that no role covers shows a notice, and the wizard goes no further with that scope.
 - If several management groups grant the role, pick one in the list. The target stays the subscription you named.
 - With `--yes`, a `--scope` that the headless rules refuse shows an error, and nothing activates. A dashboard shortcut (1-9) shows the same error on the dashboard.
-- A favorite or recent entry uses its own role and scope, not `--role` and `--scope`.
+- A favorite or recent entry uses its own role, scope, duration and justification, not the flags. The wizard asks for a field that the entry leaves blank.
 - The 403 exception above also applies in the TUI. A resource group that you pick in the scope tree can still activate at its subscription.
 
 ## 🐚 Shell completions
