@@ -265,12 +265,12 @@ On `ScopeTreeDoneMsg`, accumulate results, pop the queue, and either start the n
 
 ```go
 case ScopeTreeDoneMsg:
-    for _, scope := range msg.Scopes {
-        w.items = append(w.items, activationItem{
-            role:        msg.Role,
-            targetScope: scope,
-        })
+    items, err := resolvePicks(msg.Role, msg.Scopes)
+    if err != nil {
+        w.scopeTree = w.scopeTree.withNotice(err)
+        return w, nil
     }
+    w.items = append(w.items, items...)
     if len(w.scopeQueue) > 0 {
         w.scopeQueue = w.scopeQueue[1:]
     }
