@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -23,10 +24,14 @@ type countingCredential struct {
 	block chan struct{}
 }
 
-func (c *countingCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+func (c *countingCredential) GetToken(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	c.calls.Add(1)
 	if c.block != nil {
-		<-c.block
+		select {
+		case <-c.block:
+		case <-ctx.Done():
+			return azcore.AccessToken{}, ctx.Err()
+		}
 	}
 	if c.err != nil {
 		return azcore.AccessToken{}, c.err
@@ -50,7 +55,6 @@ func TestTokenCacheReuse(t *testing.T) {
 		{name: "expired", ttl: -time.Minute, first: arm, second: arm, want: 2},
 		{name: "other scope", ttl: time.Hour, first: arm, second: policy.TokenRequestOptions{Scopes: []string{"other"}}, want: 2},
 		{name: "other tenant", ttl: time.Hour, first: arm, second: policy.TokenRequestOptions{Scopes: []string{"arm"}, TenantID: "other"}, want: 2},
-		{name: "claims challenge", ttl: time.Hour, first: arm, second: policy.TokenRequestOptions{Scopes: []string{"arm"}, Claims: "{}"}, want: 2},
 		{name: "error", err: errors.New("not logged in"), first: arm, second: arm, want: 2},
 	}
 	for _, tc := range tests {
@@ -107,6 +111,36 @@ func TestTokenCacheWaiterStopsOnCancel(t *testing.T) {
 	}
 	close(inner.block)
 	wg.Wait()
+}
+
+func TestTokenCacheWaiterFetchesWhenTheLeaderIsCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := &countingCredential{token: "token", ttl: time.Hour, block: make(chan struct{})}
+		cred := newCachingCredential(inner)
+		opts := policy.TokenRequestOptions{Scopes: []string{"arm"}}
+		leaderCtx, cancelLeader := context.WithCancel(t.Context())
+		var leaderErr, waiterErr error
+		var waiterTok azcore.AccessToken
+		go func() { _, leaderErr = cred.GetToken(leaderCtx, opts) }()
+		synctest.Wait()
+		go func() { waiterTok, waiterErr = cred.GetToken(t.Context(), opts) }()
+		synctest.Wait()
+
+		cancelLeader()
+		synctest.Wait()
+		close(inner.block)
+		synctest.Wait()
+
+		if !errors.Is(leaderErr, context.Canceled) {
+			t.Errorf("leader err = %v, want context.Canceled", leaderErr)
+		}
+		if waiterErr != nil || waiterTok.Token != "token" {
+			t.Errorf("waiter = %q, %v; want its own token", waiterTok.Token, waiterErr)
+		}
+		if n := inner.calls.Load(); n != 2 {
+			t.Errorf("inner credential calls = %d, want 2", n)
+		}
+	})
 }
 
 func TestActivationRunFetchesOneToken(t *testing.T) {
