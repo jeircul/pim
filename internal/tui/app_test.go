@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/jeircul/pim/internal/app"
 	"github.com/jeircul/pim/internal/azure"
 	"github.com/jeircul/pim/internal/state"
@@ -54,6 +56,72 @@ func TestWizardDepsEntryReplacesFlags(t *testing.T) {
 			}
 			if deps.TimeStr != tc.wantTime || deps.Justific != tc.wantJustific {
 				t.Errorf("TimeStr, Justific = %q, %q; want %q, %q", deps.TimeStr, deps.Justific, tc.wantTime, tc.wantJustific)
+			}
+		})
+	}
+}
+
+// send passes msg to m and returns the next model with the message of its command.
+func send(t *testing.T, m AppModel, msg tea.Msg) (AppModel, tea.Msg) {
+	t.Helper()
+	next, cmd := m.Update(msg)
+	if cmd == nil {
+		return next.(AppModel), nil
+	}
+	return next.(AppModel), cmd()
+}
+
+// openWizard sends a message that must open the wizard. It does not run the
+// command, which loads the roles from Azure.
+func openWizard(t *testing.T, m AppModel, msg tea.Msg) AppModel {
+	t.Helper()
+	next, _ := m.Update(msg)
+	m = next.(AppModel)
+	if m.screen != ScreenActivate {
+		t.Fatalf("screen = %d after %T, want the wizard", m.screen, msg)
+	}
+	return m
+}
+
+func TestActivationRouting(t *testing.T) {
+	press := func(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r, Text: string(r)} }
+	tests := []struct {
+		name       string
+		keys       []tea.KeyPressMsg
+		autoSubmit bool
+	}{
+		{"favorite shortcut", []tea.KeyPressMsg{press('1')}, true},
+		{"recent entry", []tea.KeyPressMsg{press('R'), {Code: tea.KeyEnter}}, false},
+		{"manual wizard", []tea.KeyPressMsg{press('a')}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestApp(t, app.Config{})
+			m.a.Store.UpsertFavorite(state.Favorite{Label: "my-favorite", Role: "Reader", Scope: sub0, Duration: "1h", Justification: "test", Key: 1})
+			m.a.Store.AddRecentActivation(state.RecentActivation{Role: "Reader", Scope: sub0, Duration: "1h", Justification: "test"})
+			m, _ = send(t, m, userReadyMsg{principalID: "p"})
+
+			var msg tea.Msg
+			for _, k := range tc.keys {
+				m, msg = send(t, m, k)
+			}
+			m = openWizard(t, m, msg)
+			if manual := strings.Contains(m.wizardModel.View(), "1. roles"); manual == tc.autoSubmit {
+				t.Errorf("wizard shows its steps = %v, want %v", manual, !tc.autoSubmit)
+			}
+
+			m, msg = send(t, m, activate.WizardDoneMsg{Results: []activate.Result{
+				{RoleName: "Reader", Scope: sub0, Outcome: azure.Outcome{Kind: azure.OutcomeActivated}},
+			}})
+			const result = "activated: Reader @ " + sub0
+			if _, quits := msg.(tea.QuitMsg); quits == tc.autoSubmit {
+				t.Errorf("quits = %v, want %v", quits, !tc.autoSubmit)
+			}
+			if got := strings.Contains(m.exitSummary, result); got == tc.autoSubmit {
+				t.Errorf("exitSummary = %q, want the result = %v", m.exitSummary, !tc.autoSubmit)
+			}
+			if tc.autoSubmit && (m.screen != ScreenDashboard || m.favoritePending || !strings.Contains(m.dashboardModel.View(), result)) {
+				t.Errorf("screen = %d, pending = %v; want the dashboard with the notice %q:\n%s", m.screen, m.favoritePending, result, m.dashboardModel.View())
 			}
 		})
 	}
