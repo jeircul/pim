@@ -33,6 +33,7 @@ const (
 type Client struct {
 	cred       azcore.TokenCredential
 	httpClient *http.Client
+	userAgent  string
 	mgSemOnce  sync.Once
 	mgSem      chan struct{}
 	mgMu       sync.Mutex
@@ -66,7 +67,8 @@ type childResource struct {
 }
 
 // NewClient creates a PIM client using the best available delegated credential.
-func NewClient() (*Client, error) {
+// Each request names version, the pim build, in its User-Agent header.
+func NewClient(version string) (*Client, error) {
 	tenantID := os.Getenv("AZURE_TENANT_ID")
 	var chain []azcore.TokenCredential
 
@@ -97,7 +99,9 @@ func NewClient() (*Client, error) {
 		return nil, fmt.Errorf("create credential chain: %w", err)
 	}
 
-	return newClient(cred, nil), nil
+	c := newClient(cred, nil)
+	c.userAgent = "pim/" + version
+	return c, nil
 }
 
 func newClient(cred azcore.TokenCredential, rt http.RoundTripper) *Client {
@@ -192,7 +196,7 @@ func (c *Client) doRequest(ctx context.Context, method, reqURL, token string, bo
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", "pim/2")
+		req.Header.Set("User-Agent", c.userAgent)
 
 		resp, err := c.httpClient.Do(req)
 		var wait time.Duration

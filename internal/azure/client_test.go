@@ -71,6 +71,24 @@ func TestRedirectToForeignHostIsRefused(t *testing.T) {
 	}
 }
 
+func TestRequestNamesTheVersionInTheUserAgent(t *testing.T) {
+	c, err := NewClient("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	c.httpClient = newHTTPClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		got = r.Header.Get("User-Agent")
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	if _, err := c.doRequest(t.Context(), http.MethodGet, armEndpoint+"/start", "token", nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "pim/1.2.3"; got != want {
+		t.Errorf("User-Agent = %q, want %q", got, want)
+	}
+}
+
 func TestDoRequestResendsBodyOnRetry(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
