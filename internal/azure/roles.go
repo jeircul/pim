@@ -91,6 +91,7 @@ func (c *Client) GetActiveAssignments(ctx context.Context) ([]ActiveAssignment, 
 
 		var result struct {
 			Value []struct {
+				Name       string `json:"name"`
 				Properties struct {
 					PrincipalID      string `json:"principalId"`
 					Scope            string `json:"scope"`
@@ -119,6 +120,7 @@ func (c *Client) GetActiveAssignments(ctx context.Context) ([]ActiveAssignment, 
 		for _, item := range result.Value {
 			p := item.Properties
 			out = append(out, ActiveAssignment{
+				Name:             item.Name,
 				Scope:            p.Scope,
 				ScopeDisplay:     DefaultScopeDisplay(p.Scope, p.ExpandedProps.Scope.DisplayName),
 				RoleName:         p.ExpandedProps.RoleDefinition.DisplayName,

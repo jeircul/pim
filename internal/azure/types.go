@@ -52,6 +52,7 @@ func (r Role) ScopeKind() ScopeType {
 
 // ActiveAssignment represents an active PIM role assignment.
 type ActiveAssignment struct {
+	// Name is the GUID that names the assignment schedule instance in ARM.
 	Name             string
 	Scope            string
 	ScopeDisplay     string
