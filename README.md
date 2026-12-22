@@ -137,7 +137,7 @@ A request that Azure denies, cancels or fails exits `1`.
 
 ## 🚩 Flags
 
-pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only" on every other command.
+pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only", and `--output toml`, on every other command.
 
 | Flag | Used by | Meaning |
 |---|---|---|

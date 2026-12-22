@@ -157,6 +157,10 @@ func Parse(args []string) (Config, error) {
 		return cfg, fmt.Errorf("--mg is only valid for the search command")
 	}
 
+	if cfg.Command != CmdSearch && cfg.Output == OutputTOML {
+		return cfg, fmt.Errorf("--output toml is only valid for the search command; status supports table and json")
+	}
+
 	if cfg.AllowWiden && (cfg.Command != CmdActivate || !cfg.Headless) {
 		return cfg, fmt.Errorf("--allow-widen is only valid for activate --headless; the TUI asks before it widens a scope")
 	}
