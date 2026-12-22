@@ -1,463 +1,107 @@
 ---
 name: bubbletea-wizard
-description: "Multi-step Bubble Tea v2 wizard patterns — step enum, sub-model key-consumption arbitration, CLI-flag step-skipping, queue-driven multi-pass steps, back-navigation, parallel async loading, and Silent mode. Use when building or modifying a multi-step TUI wizard with Bubble Tea v2."
+description: "Multi-step Bubble Tea v2 wizard patterns: step enum, key arbitration between sub-model and wizard, step skipping from CLI flags, a queue for repeated steps, back navigation, auto-submit and Silent mode. Use when building or modifying a multi-step TUI wizard with Bubble Tea v2."
 ---
 
-# Bubble Tea v2 — Multi-Step Wizard Patterns
-
-> For Bubble Tea v2 lifecycle basics (Init/Update/View, KeyPressMsg, tea.View) see the `golang` skill.
-> This skill covers wizard-specific composition patterns derived from the pim activation wizard
-> (`internal/tui/activate/`).
-
----
-
-## 1. Wizard structure
-
-### Step enum
-
-```go
-type wizardStep int
-
-const (
-    stepRoleList wizardStep = iota
-    stepScopeTree
-    stepOptions
-    stepConfirm
-)
-```
-
-One `iota` constant per logical step. The enum is unexported; only the wizard package needs it.
-
-### Root wizard struct
-
-```go
-type Wizard struct {
-    theme  styles.Theme
-    keys   styles.KeyMap
-    deps   Deps
-    step   wizardStep
-    width  int
-    height int
-
-    roleList  RoleList
-    scopeTree ScopeTree
-    options   Options
-    confirm   Confirm
-
-    treeRoles     []azure.Role
-    scopeQueue    []azure.Role
-    items         []activationItem
-}
-```
-
-One sub-model field per step. Accumulation state (`treeRoles`, `scopeQueue`, `items`) lives on the root, not on sub-models.
-
-### Deps struct
-
-```go
-type Deps struct {
-    PrincipalID string
-    RoleFilter  []string
-    ScopeFilter []string
-    TimeStr     string
-    Justific    string
-    AutoSubmit  bool
-    Silent      bool
-    Store       *state.Store
-    LoadRoles   func() ([]azure.Role, error)
-    LoadActive  func() ([]azure.ActiveAssignment, error)
-    LoadSubs    func(mgID string) ([]azure.ManagementGroup, []azure.Subscription, error)
-    LoadRGs     func(subID string) ([]azure.ResourceGroup, error)
-    Activate    func(role azure.Role, principalID, justification string, minutes int, targetScope string) error
-}
-```
-
-All external I/O is injected as function fields. Sub-packages never import concrete client types.
-The caller (app layer) closes over `context.Context` inside each func — the wizard never stores a context.
-
-### New() and Init()
-
-```go
-func New(theme styles.Theme, keys styles.KeyMap, deps Deps) Wizard {
-    w := Wizard{theme: theme, keys: keys, deps: deps}
-    w.roleList = NewRoleList(theme, keys, deps.LoadActive, deps.RoleFilter, deps.ScopeFilter, deps.LoadRoles, deps.EligibilityScope, deps.ScheduleID, deps.AutoSubmit)
-    return w
-}
-
-func (w Wizard) Init() tea.Cmd {
-    return w.roleList.Init()
-}
-```
-
-Only the first step's sub-model is constructed in `New()`. Subsequent sub-models are constructed
-in their respective `start*` functions when the wizard actually reaches that step.
-
-If the parent `AppModel` may receive `WindowSizeMsg` before constructing the wizard, propagate
-the current size immediately after `New()`:
-
-```go
-m.wizardModel = activate.New(m.theme, m.keys, deps).WithSize(m.width, m.height)
-```
-
-`WithSize` must copy dimensions to the wizard and every sub-model field so newly-created steps
-do not render with `height == 0`.
-
----
-
-## 2. Sub-model key-consumption arbitration (most critical pattern)
-
-**Problem**: `esc` and `q` are both "back/cancel" at the wizard level AND valid characters inside
-a filter text field. Without arbitration, pressing `esc` to exit filter mode also cancels the wizard.
-
-**Solution**: delegate to the active sub-model first, then check whether it consumed the key.
-
-```go
-var cmd tea.Cmd
-var consumed bool
-switch w.step {
-case stepRoleList:
-    prev := w.roleList
-    w.roleList, cmd = w.roleList.Update(msg)
-    consumed = roleListConsumed(prev, w.roleList, msg)
-case stepScopeTree:
-    prev := w.scopeTree
-    w.scopeTree, cmd = w.scopeTree.Update(msg)
-    consumed = scopeTreeConsumed(prev, w.scopeTree, msg)
-case stepOptions:
-    w.options, cmd = w.options.Update(msg)
-case stepConfirm:
-    w.confirm, cmd = w.confirm.Update(msg)
-}
-if cmd != nil || consumed {
-    return w, cmd
-}
-
-if kp, ok := msg.(tea.KeyPressMsg); ok {
-    if kp.String() == "esc" || kp.String() == "q" {
-        return w.handleBack()
-    }
-}
-```
-
-The `roleListConsumed` helper:
-
-```go
-func roleListConsumed(prev, next RoleList, msg tea.Msg) bool {
-    kp, ok := msg.(tea.KeyPressMsg)
-    if !ok {
-        return false
-    }
-    if prev.filtering {
-        return true
-    }
-    return false
-}
-```
-
-When a sub-model was filtering before the key press, treat the key as consumed, including
-`enter` and `esc`; otherwise `esc` exits the filter and then bubbles to wizard-level back/cancel.
-
-For `ScopeTree`, `/` opens filter mode and must also be consumed:
-
-```go
-func scopeTreeConsumed(prev, next ScopeTree, msg tea.Msg) bool {
-    kp, ok := msg.(tea.KeyPressMsg)
-    if !ok {
-        return false
-    }
-    if prev.filtering {
-        return true
-    }
-    return kp.String() == "/" && next.filtering
-}
-```
-
-For sub-models with a text input that returns a no-op cmd when focused (e.g. `Options`), the
-`cmd != nil` branch handles it — the options step returns `func() tea.Msg { return nil }` while
-`focusJust` is true, which is non-nil and short-circuits wizard-level key handling.
-
----
-
-## 3. WindowSizeMsg fan-out
-
-Propagate to **all** sub-model fields, not just the active step:
-
-```go
-case tea.WindowSizeMsg:
-    w = w.WithSize(msg.Width, msg.Height)
-```
-
-If you only update the active step, navigating back to a previously-rendered step will use stale
-dimensions. Direct field assignment is fine because sub-models are value types on the wizard struct.
-
-When a later step constructs a fresh sub-model (for example `startNextScopeTree`), copy the
-wizard's current `width/height` into that new sub-model before returning its `Init()` command.
-Scope-tree viewports must also handle `height == 0` defensively by rendering all current rows,
-not one row, because the size event may have arrived before the step existed.
-
----
-
-## 4. CLI-flag step-skipping (fast-forward)
-
-Check flags inside `start*` functions, not in `Update`. Each `start*` function is the single
-decision point for whether its step is shown.
-
-```go
-func (w Wizard) startOptions() (Wizard, tea.Cmd) {
-    // ... construct w.options ...
-    w.step = stepOptions
-
-    if w.deps.TimeStr != "" && w.deps.Justific != "" {
-        mins, err := azure.ParseDurationMinutes(w.deps.TimeStr)
-        if err == nil {
-            return w.startConfirm(mins, w.deps.Justific)
-        }
-    }
-
-    return w, w.options.Init()
-}
-```
-
-```go
-func (w Wizard) startConfirm(minutes int, justification string) (Wizard, tea.Cmd) {
-    // ... construct w.confirm ...
-    w.step = stepConfirm
-
-    if w.deps.AutoSubmit {
-        return w, func() tea.Msg { return autoConfirmMsg{} }
-    }
-
-    return w, w.confirm.Init()
-}
-```
-
-`autoConfirmMsg` is a typed message, not an inline function call. This keeps `Update` as the
-single source of truth — `handleAutoConfirm` runs inside the normal message loop.
-
-```go
-type autoConfirmMsg struct{}
-
-func (w Wizard) handleAutoConfirm() (Wizard, tea.Cmd) {
-    if w.step != stepConfirm {
-        return w, nil
-    }
-    w.confirm.submitted = true
-    cmds := make([]tea.Cmd, len(w.confirm.items))
-    for i := range w.confirm.items {
-        w.confirm.items[i].status = statusRunning
-        cmds[i] = w.confirm.runActivation(i)
-    }
-    return w, tea.Batch(append([]tea.Cmd{w.confirm.spinner.Init()}, cmds...)...)
-}
-```
-
----
-
-## 5. Queue-driven multi-pass step
-
-When one logical step must run N times (e.g. scope selection for N roles), use a queue:
-
-```go
-scopeQueue []azure.Role
-```
-
-On `ScopeTreeDoneMsg`, accumulate results, pop the queue, and either start the next tree or advance:
-
-```go
-case ScopeTreeDoneMsg:
-    items, err := resolvePicks(msg.Role, msg.Scopes)
-    if err != nil {
-        w.scopeTree = w.scopeTree.withNotice(err)
-        return w, nil
-    }
-    w.items = append(w.items, items...)
-    if len(w.scopeQueue) > 0 {
-        w.scopeQueue = w.scopeQueue[1:]
-    }
-    if len(w.scopeQueue) > 0 {
-        return w.startNextScopeTree()
-    }
-    return w.startOptions()
-```
-
-`startNextScopeTree` always reads `w.scopeQueue[0]` — the queue is the authoritative cursor.
-
----
-
-## 6. Back-navigation that rebuilds state
-
-Going back from `stepOptions` to `stepScopeTree` must rebuild `scopeQueue` from `treeRoles`.
-The forward pass consumed the queue.
-
-```go
-case stepScopeTree:
-    w.step = stepRoleList
-    return w, nil
-case stepOptions:
-    if len(w.treeRoles) > 0 {
-        w.items = nil
-        w.scopeQueue = w.treeRoles
-        w.step = stepScopeTree
-        return w, w.scopeTree.Init()
-    }
-    w.step = stepRoleList
-    return w, nil
-```
-
-`treeRoles` holds the roles that went to the scope tree. It is empty when the filters
-resolved the targets, so back-nav then goes to the role list.
-
-Every message that leaves the role list (`RoleListDoneMsg`, `RoleListResolvedMsg`) resets
-`treeRoles` and `items`. Else a second pick adds a target to the first one.
-
-Do not call `roleList.Init()` on the way back. It reloads the roles, `autoAdvance` fires again,
-and the user never sees the list.
-
----
-
-## 7. Silent mode
-
-`Deps.Silent` suppresses rendering during programmatic activation (e.g. dashboard favorite shortcut
-with `AutoSubmit=true`). The role list flashes briefly otherwise.
-
-```go
-func (w Wizard) View() string {
-    if w.deps.Silent && w.step == stepRoleList {
-        return ""
-    }
-    // ... normal render ...
-}
-```
-
-**`Silent` vs `AutoSubmit`**:
+# Multi-step wizard patterns
+
+The example is the pim activation wizard in `internal/tui/activate/`. For Bubble Tea v2 basics, see the `golang` skill.
+
+## Structure
+
+| Step | Model | File | Ends with |
+|---|---|---|---|
+| `stepRoleList` | `RoleList` | `rolelist.go` | `RoleListDoneMsg`, or `RoleListResolvedMsg` when the filters name every target |
+| `stepScopeTree` | `ScopeTree` | `scopetree.go` | `ScopeTreeDoneMsg` |
+| `stepOptions` | `Options` | `options.go` | `OptionsDoneMsg` |
+| `stepConfirm` | `Confirm` | `confirm.go` | `ConfirmDoneMsg` |
+
+The wizard ends with `WizardDoneMsg`, `WizardFailedMsg` or `WizardCancelMsg`.
+
+- `Wizard` holds one field for each step model. State that spans steps (`treeRoles`, `scopeQueue`, `items`) lives on `Wizard`.
+- `New` builds only the first step. A `start*` function builds each later step when the wizard reaches it.
+- `Deps` injects Azure I/O as functions, and the app layer binds the context in them. `Store` is the concrete `*state.Store`.
+
+## Size
+
+- `WithSize` copies the size to the wizard and to every step model, not only to the active one. Else a step that the user returns to has an old size.
+- The parent calls `activate.New(...).WithSize(m.width, m.height)`, because the first `WindowSizeMsg` came before the wizard existed.
+- A `start*` function that builds a step which needs the size copies `w.width` and `w.height` into it.
+- `ScopeTree` treats height 0 as unknown and shows all rows.
+
+## Key arbitration
+
+`esc` and `q` mean "back" for the wizard, and are also input for a filter or text field. `Wizard.Update` therefore asks the active step first:
+
+1. It passes the key to the step model.
+2. It returns when the step gave a command, or when the step consumed the key.
+3. Else it handles `esc` and `q` in `handleBack`.
+
+A step reports a consumed key in one of two ways:
+
+- **Compare the state before and after.** `scopeTreeConsumed` returns true when the tree was in filter mode before the key, also for `enter` and `esc`. The state after the key is not enough: `esc` has then already closed the filter.
+- **Return a no-op command.** `Options` returns `func() tea.Msg { return nil }` while the justification field has focus.
+
+A step with a text field also implements `Editing() bool`. `Wizard.Editing` passes it on, so the root model does not open the help on `?`.
+
+## Skip steps
+
+Each `start*` function decides whether its step is shown. `Update` never does.
+
+- `startOptions` goes to the confirm step when the duration is valid and a justification is set. With `AutoSubmit`, an invalid duration ends the run with `WizardFailedMsg`.
+- `startConfirm` emits `autoConfirmMsg` when `AutoSubmit` is set. The message keeps the submission inside the normal update loop.
+- `handleAutoConfirm` does nothing on another step or after a submission, so a late message cannot submit twice.
+
+### autoAdvance
+
+`RoleList.autoAdvance` runs after the roles load.
+
+**With scope filters** it calls `resolve.Resolve` with a nil management group lookup. The role comes from the exact `schedule_id`, else from the role name at `eligibility_scope`, else from the role name over all roles.
+
+| Result | `AutoSubmit` | Interactive |
+|---|---|---|
+| targets | options or confirm | options or confirm |
+| typed error | error state and `WizardFailedMsg`; nothing activates | notice; the list keeps the roles that a manual pick can take further |
+
+- A manual pick resolves that role alone. When the scope name is partial or blank, the pick opens the scope tree with nothing selected.
+- A role-load error with `AutoSubmit` also gives `WizardFailedMsg`.
+
+**Without scope filters** it selects the role with the `schedule_id`, else the only role with the exact name:
+
+- A subscription or management group role opens the scope tree.
+- A resource group or resource role goes to the options. With `AutoSubmit` it is not selected, because no step would show the scope.
+
+The target is always the scope that the user named or picked. Never replace a failed resolve with `role.Scope`, and never pick `matches[0]` from several roles.
+
+## Repeat a step
+
+The scope step runs once for each role in `scopeQueue`.
+
+- `startNextScopeTree` always reads `scopeQueue[0]`.
+- On `ScopeTreeDoneMsg` the wizard adds the items, removes the first entry, and starts the next tree or the options.
+- When `resolvePicks` returns an error, the queue stays as it is and the tree shows the error as a notice.
+
+## Back navigation
+
+- From the options, `handleBack` rebuilds `scopeQueue` from `treeRoles`, because the forward pass consumed it. It also clears `items`.
+- `treeRoles` is empty when the filters named the targets. Back then goes to the role list.
+- Every message that leaves the role list resets `treeRoles` and `items`. Else a second pick adds a target to the first.
+- Do not call `roleList.Init()` on the way back. It loads the roles again, and `autoAdvance` skips the list.
+- After a submission, back does nothing: to leave would drop the results and allow a second submission.
+
+## Confirm step
+
+- All activations run in parallel. `finish` sends `ConfirmDoneMsg` when every item is done or failed.
+- A `*azure.WidenRequiredError` puts the item in `asking`, and the step shows a y/N prompt. Only `y` activates at the wider scope. `AutoSubmit` never answers it.
+- `asking` keeps the oldest refusal first, so a new one does not replace the prompt that the user reads.
+
+## AutoSubmit, Silent and favoritePending
 
 | Flag | Set by | Effect |
-|------|--------|--------|
-| `AutoSubmit` | `--yes` CLI flag OR favorite shortcut | Skips confirm step interaction |
-| `Silent` | Favorite shortcut only | Suppresses role-list render |
+|---|---|---|
+| `Deps.AutoSubmit` | `--yes`, or a dashboard key | submits without the confirm step |
+| `Deps.Silent` | a dashboard key | shows a spinner, not the role list, while the roles load |
+| `AppModel.favoritePending` | a dashboard key | returns to the dashboard with a notice; other runs quit with a summary |
 
-`--yes` from the CLI should still show the UI (user is watching). Favorite shortcut activates
-in the background — both `AutoSubmit` and `Silent` are set together.
-
----
-
-## 8. Editing() propagation
-
-The root `AppModel` calls `wizard.Editing()` to gate global hotkeys (e.g. `?` for help overlay).
-The wizard delegates to the active sub-model:
-
-```go
-func (w Wizard) Editing() bool {
-    switch w.step {
-    case stepRoleList:
-        return w.roleList.Editing()
-    case stepScopeTree:
-        return w.scopeTree.Editing()
-    case stepOptions:
-        return w.options.Editing()
-    }
-    return false
-}
-```
-
-Sub-models implement `Editing() bool`:
-
-```go
-// RoleList
-func (m RoleList) Editing() bool { return m.filtering }
-
-// ScopeTree
-func (m ScopeTree) Editing() bool { return m.filtering }
-
-// Options
-func (m Options) Editing() bool { return m.focusJust }
-```
-
-Steps without text input (Confirm) are not listed in the switch — they return `false` by default.
-
----
-
-## 9. Exit routing with sentinel flag
-
-`favoritePending bool` on `AppModel` distinguishes two entry points with different exit semantics:
-
-| Entry point | `favoritePending` | `WizardDoneMsg` behaviour |
-|-------------|-------------------|--------------------------|
-| Dashboard 1–9 shortcut | `true` | Return to dashboard with notice |
-| Manual `activate` command | `false` | Quit with summary |
-
-```go
-// In startWizard (app layer):
-if autoSubmit {
-    deps.AutoSubmit = true
-    deps.Silent = true
-    m.favoritePending = true
-}
-```
-
-```go
-// In AppModel.Update:
-case activate.WizardDoneMsg:
-    if m.favoritePending {
-        m.favoritePending = false
-        summary, err := buildActivationSummary(msg.Results)
-        notice := strings.TrimRight(summary, "\n")
-        m.dashboardModel.SetNotice(notice, err != nil)
-        m.screen = ScreenDashboard
-        return m, nil
-    }
-    m.exitSummary, m.exitErr = buildActivationSummary(msg.Results)
-    return m, tea.Quit
-
-case activate.WizardCancelMsg:
-    if m.favoritePending {
-        m.dashboardModel.SetNotice("activation cancelled — verify role/scope in favorites (f)", true)
-    }
-    m.favoritePending = false
-    m.screen = ScreenDashboard
-    return m, nil
-```
-
-**Clear `favoritePending` on `WizardDoneMsg`, `WizardFailedMsg` and `WizardCancelMsg`.** If you only clear it
-on done, a cancelled favorite activation leaves the flag set and the next manual activation
-incorrectly returns to the dashboard instead of quitting.
-
----
-
-## autoAdvance — programmatic step-skip with resolution ladder
-
-`autoAdvance` (`internal/tui/activate/rolelist.go`) fires after roles load.
-
-**With scope filters** it calls `resolve.Resolve` with a nil MG lookup. Role precedence:
-
-1. **Exact `schedule_id`**
-2. **Exact role name at `eligibility_scope`**
-3. **Role name over all roles**
-
-| Result | Outcome |
-|--------|---------|
-| Targets | `RoleListResolvedMsg`: the wizard goes to options or confirm |
-| Typed error, `AutoSubmit` | Error state plus `WizardFailedMsg`. Nothing activates and Enter is inert |
-| Typed error, interactive | Notice line. The list keeps the roles a manual pick can take further |
-
-A manual pick resolves that role alone. A partial or blank scope name then opens the
-scope tree, where the user selects the scope.
-
-**Without scope filters** it selects the `schedule_id` match, or the only role with the exact
-name, and opens the scope tree.
-
-**Key rule:** the target is the scope the user named or picked. Never fall back to `role.Scope`.
-
-**Coupling rule:** `AutoSubmit=true` from a background trigger (dashboard 1–9 shortcut,
-recent re-activation) must always also set `Silent=true`. `Silent` suppresses the role
-list render while `autoAdvance` resolves asynchronously, preventing a flash/blank-screen.
-`--yes` (user-facing) sets `AutoSubmit` without `Silent` — the user is watching.
-
-**Determinism:** `resolve.Resolve` does not depend on role order, and `autoSelect` needs a
-unique match. Never pick `matches[0]` from several candidates.
-
----
-
-## Reference
-
-Detailed code examples with line citations: `references/wizard-patterns.md`
+- A dashboard key sets all three in `startWizard`. `--yes` sets only `AutoSubmit`, because the user watches the wizard.
+- Clear `favoritePending` on `WizardDoneMsg`, `WizardFailedMsg` and `WizardCancelMsg`. Else the next manual run returns to the dashboard and does not quit.

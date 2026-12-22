@@ -1,176 +1,91 @@
-# pim search — MG Expansion & TOML Output Reference
+# Management group expansion and pim search
 
-This document covers the design of `pim search`, the management group expansion
-pipeline, and the `--output toml` guarantees. Read this before extending any
-search, discovery, or TOML-output code path.
+Read this before you change `internal/headless/search.go` or `internal/azure/discovery.go`.
 
-## Hard constraints
+## Expansion
 
-### MG/subscription ARM paths are flat
-
-ARM scope paths for management groups and subscriptions are structurally
-unrelated strings:
-
-- MG: `/providers/Microsoft.Management/managementGroups/{id}`
-- Subscription: `/subscriptions/{guid}`
-
-`ScopeIsChildOf(child, parent string)` uses `strings.HasPrefix` — it **cannot
-cross the MG/subscription boundary**. A subscription is semantically a child of
-an MG but never a string-path child. Never attempt to infer MG→subscription
-parentage from scope strings alone.
-
-### MG expansion is headless-only
-
-`eligibleChildResources` on an MG returns only its direct children. Live test on
-2026-12-22, at an MG whose subscriptions are all below child MGs:
+`eligibleChildResources` returns only the direct children of a management group. Live test on 2026-12-22, at a group whose subscriptions are all below child groups:
 
 | Request | Result |
 |---|---|
-| plain | the child MGs, no subscriptions, no `nextLink`, about 1.3 s |
+| plain | the child groups, no subscriptions, no `nextLink`, about 1.3 s |
 | `$getAllChildren=true` | the same body as the plain request |
 | `$filter=resourceType eq 'subscription'` | 0 items |
 
-So no single request lists the subtree, and `ListAllSubscriptionsUnderMG` sends
-one request per MG node. pim still sends `$getAllChildren=true`; Microsoft does
-not document it, and the test did not cover a subscription scope. Per-node
-timeout is `mgNodeTimeoutDefault = 45s` (`internal/azure/discovery.go`). On
-enterprise tenants with deep hierarchies, this fans out to dozens of nodes, and
-a node can stall.
+No single request lists the subtree, so `ListAllSubscriptionsUnderMG` walks it with one request per group:
 
-**Never call `ListAllSubscriptionsUnderMG` synchronously in an interactive path**
-(TUI render, dashboard shortcut, favorite activation). It will stall enterprise
-tenants. The safe interactive-path contract is: favorites carry pre-resolved
-`scope` + `schedule_id`; expansion runs only in `pim search` (headless).
+- At most 8 requests run at the same time per `Client` (`mgConcurrencyLimit`), over all walks.
+- Each request has a 45 s limit (`mgNodeTimeoutDefault`, override with `PIM_MG_NODE_TIMEOUT`), within the parent deadline.
+- `managementGroupNode` keeps each result in memory. Walks that meet the same group share one request. A failure is not kept, so a later walk tries again.
+- The TUI tree calls `ListManagementGroupChildren`, which does not use this memory.
 
-Inaccessible MG nodes are skipped with a stderr warning — not fatal. The
-command completes with partial results.
+It returns `(subs, parents, warnings, err)`:
 
-### `EligibilityScheduleID` is the canonical activation key
+- `subs` holds each subscription once.
+- `parents` maps the lowercase subscription ID to its **physical parent group**. With several parents, the smallest ID wins, so the output is stable.
+- `warnings` names each child group that it could not read. A failure at the root group is `err`.
 
-`Role.EligibilityScheduleID` is the full ARM resource path of the eligibility
-schedule as returned by `GetEligibleRoles`. It is globally unique per
-(principal, role definition, eligibility scope) and is what `ActivateRole` sends
-in `linkedRoleEligibilityScheduleID`. When it is known, select roles by exact ID
-match — never by name/scope heuristics.
+| Caller | Allowed |
+|---|---|
+| `pim search` | yes |
+| `pim activate --headless` | yes; only when several management group eligibilities could cover the subscription |
+| TUI render, dashboard key, favorite activation | no: a slow group blocks for up to 45 s |
 
-## buildSearchHits pipeline
+## Pipeline
 
 ```
-GetEligibleRoles()
-    │
-    ▼
-buildSearchHits()          ← MG expansion happens here
-    │  returns ([]SearchHit, subRoleMap, error)
-    │
-    ├── filterSearchHits()  ← query string filter
-    ├── filterHitsByMG()    ← --mg filter (eligibility MG or physical parent)
-    │
-    ├── jsonOut()           ← --output json
-    ├── tomlFromHits()      ← --output toml  (uses subRoleMap)
-    └── tabwriter           ← --output table (default)
+GetEligibleRoles
+  buildSearchHits     mgIDsToExpand, parallel expansion, merge in role order
+  filterSearchHits    query: subscription GUID or display name
+  filterHitsByMG      --mg
+  jsonOut | tomlFromHits | table
 ```
 
-### SearchHit shape
+- `buildSearchHits` returns `([]SearchHit, map[string]map[string]azure.Role, error)`. A group that fails gives a warning, not an error.
+- Eligibilities at a resource group are not in the result.
 
-```go
-type SearchHit struct {
-    SubscriptionID   string   // resolved subscription GUID
-    DisplayName      string   // subscription display name
-    ManagementGroup  string   // direct physical parent MG ID (may differ from eligibility MG)
-    EligibilityScope string   // first-writer MG ARM path (lossy — one per hit)
-    EligibleRoles    []string // role names only — use subRoleMap for full Role objects
-    eligibilityMGs   []string // ID and display name of every MG eligibility; for --mg only
-}
-```
+### SearchHit
 
-`EligibleRoles` carries names only. The associated `azure.Role` objects (with
-`EligibilityScheduleID` and `Scope`) live in `subRoleMap`.
+| Field | Content |
+|---|---|
+| `ManagementGroup` | physical parent group ID. Empty for a direct role when no walk met the subscription; the table then shows `(direct)` |
+| `EligibilityScope` | scope of the first role that reached the subscription; other roles can have another scope |
+| `EligibleRoles` | sorted role names |
+| `eligibilityMGs` | ID and display name of every management group eligibility; only for `--mg` |
 
-### subRoleMap contract
+### subRoleMap
 
-`buildSearchHits` returns a `map[string]map[string]azure.Role` alongside
-`[]SearchHit`:
+`subRoleMap[strings.ToLower(subscriptionID)][strings.ToLower(roleName)]` is the `azure.Role` that granted the role. The `add` closure records it during the merge.
 
-- Outer key: `strings.ToLower(subscriptionID)`
-- Inner key: `strings.ToLower(roleName)`
-- Value: the exact `azure.Role` that granted this role to this subscription,
-  captured **at expansion time** inside the `add()` closure
+- The first role wins. `GetEligibleRoles` sorts by scope, so a management group eligibility comes before one at the subscription.
+- It is the only way to get the granting role. `SearchHit` cannot give it: the physical parent and the eligibility group differ when the eligibility is at an ancestor.
 
-First-writer-wins when the same (subscription, roleName) pair is reachable via
-multiple eligibilities (e.g. both a sub-direct role and an MG-inherited role).
+## --mg
 
-**This is the canonical way to recover the granting `azure.Role` for any
-(subscription, roleName) pair. Never reconstruct it from `SearchHit` fields
-downstream — see anti-patterns.md.**
-
-## --mg filter contract
-
-`filterHitsByMG` compares the filter with every eligibility MG of a hit (ID and display name) and
-with its physical parent (ID). An exact match on any hit wins over substring matches.
+`filterHitsByMG` compares the filter with every eligibility group (ID and display name) and with the physical parent (ID). An exact match on any hit wins over substring matches.
 
 `mgIDsToExpand` runs before the expansion:
 
-- The filter is exactly the ID or display name of an eligible MG: only that MG is expanded. Roles
-  from other MG eligibilities are then not in the result.
-- Any other filter: every eligible MG is expanded, because only the walk finds a child MG.
+- The filter is exactly the ID or display name of an eligible group: pim expands only that group. Roles from other management group eligibilities are then not in the result.
+- Any other filter: pim expands every eligible group, because only the walk finds a child group.
 
-## tomlFromHits contract
+## --output toml
 
-`tomlFromHits(hits []SearchHit, subRoleMap map[string]map[string]azure.Role, out io.Writer) error`
+`tomlFromHits` writes one `[[favorites]]` block for each subscription and role.
 
-For each `SearchHit`, iterates `h.EligibleRoles` and looks up the granting
-`azure.Role` via `subRoleMap[subKey][roleName]`. Emits one `[[favorites]]` block
-per (subscription, role) pair.
+| Field | Value |
+|---|---|
+| `label` | `<role> @ <subscription>` |
+| `role`, `scope` | role name, `/subscriptions/<guid>` |
+| `eligibility_scope` | `role.Scope`, only for a management group eligibility |
+| `schedule_id` | `role.EligibilityScheduleID` |
+| `duration`, `justification`, `key` | placeholders `"1h"`, `""`, `0` for the user to set |
 
-### What --output toml guarantees
+A role that is not in `subRoleMap` gives no block. Never guess one.
 
-Every emitted block has:
+## Add an output format
 
-| Field | Value | Source |
-|---|---|---|
-| `scope` | `/subscriptions/<guid>` | activation target (PUT URL) |
-| `eligibility_scope` | MG ARM path | MG-inherited roles only; from `role.Scope` |
-| `schedule_id` | full eligibility ARM path | `role.EligibilityScheduleID` |
-
-Users fill in only `duration`, `justification`, and `key`. Never write
-`schedule_id` or `eligibility_scope` by hand.
-
-`scope` and `schedule_id` are always both present even for sub-direct roles
-where they reference the same subscription — they serve different purposes:
-`scope` is the PUT URL target; `schedule_id` is the request body eligibility
-reference.
-
-### Role object selection precedence (tomlFromHits)
-
-For each (subscription, roleName) pair:
-1. `subRoleMap[subID][roleName]` — direct lookup, no fallback needed
-
-If the lookup misses (role in `EligibleRoles` but absent from `subRoleMap` —
-should not happen in normal operation): skip the block rather than guessing.
-
-## MG expansion internals
-
-`ListAllSubscriptionsUnderMG` does a bounded parallel BFS:
-
-- 8 concurrent requests per `Client` (`mgConcurrencyLimit`), shared by all walks
-- 45s per-node timeout (`mgNodeTimeoutDefault`, overridable via `PIM_MG_NODE_TIMEOUT`),
-  and never past the parent deadline
-- Each node result stays in memory on the `Client` (`managementGroupNode`). Walks that
-  meet the same MG send one request for it, also when they run at the same time. A
-  failure is not kept, so a later walk tries again
-- `subs` holds each subscription once
-- The TUI tree calls `ListManagementGroupChildren`, which does not use this memory
-- Results: `(subs []Subscription, parents map[subID]mgID, warnings []string, err error)`
-- `parents` maps each subscription to its **direct physical parent MG ID** — this
-  may differ from the eligibility MG when eligibility is granted at an ancestor
-
-The `parents` map uses lexically-smallest MG ID per subscription for
-deterministic output on diamond topologies.
-
-## Adding a new --output mode
-
-1. Add a constant to `internal/app/config.go` `OutputFormat`
-2. Add a case in `runSearchWithErr` after the JSON branch, before the table branch
-3. Consume `hits` and `subRoleMap` — both are available at that point
-4. Do not re-expand MGs; do not call `ListAllSubscriptionsUnderMG`
-5. Add a test in `search_test.go` using `searchMock` with `mgSubs` populated
+1. Add the constant in `internal/app/config.go`, and accept it in `Parse`.
+2. Update `helpText`, the README and the completion scripts.
+3. Add a branch in `runSearchWithErr` before the table. Use `hits` and `subRoleMap`; do not expand again.
+4. Add a test in `search_test.go` with a `searchMock` that has `mgSubs`.

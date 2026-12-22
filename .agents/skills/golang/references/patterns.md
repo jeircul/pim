@@ -1,454 +1,90 @@
-# Patterns Reference — pim
+# Patterns
 
-Detailed patterns for the three main domains: Bubble Tea v2, Azure client, and state/config.
+The code is the source for full listings. This file says which pattern to use, and where to find it.
 
----
+## Bubble Tea v2
 
-## Bubble Tea v2 lifecycle
-
-```
-Init() tea.Cmd
-  └─ returns initial command (e.g. fetch data, start spinner)
-
-Update(tea.Msg) (tea.Model, tea.Cmd)
-  └─ never mutates in place — return updated copy + next command
-
-View() tea.View
-  └─ pure; no side effects; called after every Update
-```
-
-### View construction
+- `Update` returns the changed copy and the next command. `View` has no side effects.
+- Only the root `AppModel` (`internal/tui/app.go`) returns a `tea.View`. It sets `AltScreen` and `WindowTitle`. Screens return a `string`.
+- Every blocking call runs in a `tea.Cmd`, and its result returns as a message type of the same package.
 
 ```go
-func (m Model) View() tea.View {
-    var sb strings.Builder
-    // ... render content ...
-    v := tea.NewView(sb.String())
-    v.AltScreen = true        // request alt screen (root model only)
-    v.WindowTitle = "pim"     // terminal title (root model only)
-    return v
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(m.spinner.Init(), func() tea.Msg {
+		active, err := m.loadFunc()
+		return loadMsg{active: active, err: err}
+	})
 }
 ```
 
-Sub-models (dashboard, activate, etc.) return a `string` from their `View()` because
-only the root `AppModel.View()` wraps into `tea.View`. Sub-model signatures:
+### Navigation
+
+- A screen never changes `AppModel.screen`. It sends a message: `DoneMsg`, `CancelMsg` or `ActivateMsg`.
+- `AppModel.Update` handles these messages before it passes the rest to the active screen.
+- `ctrl+c` quits and `?` toggles the help on every screen. Other global shortcuts work on the dashboard only. Every other screen owns its keys, `esc` and `q` included.
+- A screen with a text field implements `Editing() bool`, so `?` goes to the field and does not open the help.
+
+### Parallel load
+
+- Two results where one is optional: a buffered `done` channel, as in `RoleList.Init`.
+- Results that are all required: `errgroup`, as in `AppModel.startStatus`.
+
+### Theme
+
+`styles.NewTheme(isDark)` builds every style. `Accent`, `Muted`, `Danger` and `Success` are `color.Color` values, not styles. A screen gets the theme in its constructor.
+
+## Dependency injection
+
+Screens do not hold an `*azure.Client`. They get functions, and the root model binds the client, the context and a timeout for each call:
 
 ```go
-func (m Model) View() string { ... }
+LoadRoles: func() ([]azure.Role, error) {
+	callCtx, callCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer callCancel()
+	return client.GetEligibleRoles(callCtx)
+},
 ```
 
-### Message routing
+Headless mode uses the `ClientAPI` interface (`internal/headless/run.go`) for the same purpose.
 
-```go
-func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-    switch msg := msg.(type) {
-    case tea.WindowSizeMsg:
-        m.width, m.height = msg.Width, msg.Height
+## Exit code
 
-    case tea.BackgroundColorMsg:          // fired once on startup
-        m.theme = styles.NewTheme(msg.IsDark())
-        return m, nil
+- `main` prints an error to stderr and exits 1.
+- `tui.Run` prints the summary to stdout. It returns `ErrSilent` when the summary already names the failures, so `main` exits 1 and prints nothing.
+- Library code never calls `os.Exit`.
 
-    case tea.KeyPressMsg:                 // v2: NOT tea.KeyMsg
-        switch msg.String() {
-        case "q", "ctrl+c":
-            return m, tea.Quit
-        case "?":
-            m.showHelp = !m.showHelp
-            return m, nil
-        }
-    }
-    // delegate to active sub-model
-    var cmd tea.Cmd
-    m.activeModel, cmd = m.activeModel.Update(msg)
-    return m, cmd
-}
-```
+## State
 
-### Async commands
+- `state.New("")` opens the platform config directory; a path overrides it.
+- Read through the methods (`Favorites`, `DefaultDuration`, `RecentActivations`): they lock and return copies.
+- `AddRecentActivation` and `AddRecentJustification` change memory only. Call `SaveState` after them.
+- Use `omitempty` for a TOML field that most entries do not have, for example `schedule_id`.
 
-```go
-// Wrap blocking calls in tea.Cmd:
-func loadRoles(client *azure.Client) tea.Cmd {
-    return func() tea.Msg {
-        roles, err := client.GetEligibleRoles()
-        if err != nil {
-            return errMsg{err}
-        }
-        return rolesLoadedMsg{roles}
-    }
-}
+## Scope matching
 
-// Define result message types in the same package:
-type rolesLoadedMsg struct{ roles []azure.Role }
-type errMsg struct{ err error }
-```
-
-### Screen-to-screen navigation via messages
-
-```go
-// Done/cancel messages in sub-packages signal the root model:
-type DoneMsg struct{}
-type CancelMsg struct{}
-
-// Root model switches screen on receipt:
-case activate.WizardDoneMsg:
-    m.screen = ScreenDashboard
-    return m, m.dashboardModel.Init()
-```
-
-### Huh v2 forms inside a model
-
-```go
-type OptionsModel struct {
-    form *huh.Form
-}
-
-func (m OptionsModel) Update(msg tea.Msg) (OptionsModel, tea.Cmd) {
-    form, cmd := m.form.Update(msg)
-    m.form = form.(*huh.Form)
-    if m.form.State == huh.StateCompleted {
-        // read values and advance
-    }
-    return m, cmd
-}
-```
-
----
-
-## Lip Gloss v2 theme
-
-```go
-// Constructing a theme (NewTheme in internal/tui/styles/theme.go):
-func NewTheme(isDark bool) Theme {
-    ld := lipgloss.LightDark(isDark)   // returns func(light, dark color.Color) color.Color
-
-    accent := ld(lipgloss.Color("#0066cc"), lipgloss.Color("#00ccff"))
-    // accent is color.Color — NOT lipgloss.Style
-
-    return Theme{
-        Accent: accent,
-        Header: lipgloss.NewStyle().Foreground(accent).Bold(true),
-        // ...
-    }
-}
-
-// Rendering with a theme color:
-lipgloss.NewStyle().Foreground(theme.Accent).Render("text")  // correct
-theme.Accent.Render("text")                                   // WRONG — color.Color has no Render
-```
-
----
-
-## Azure client patterns
-
-### Initialisation
-
-```go
-// In app.go — Connect() wires everything:
-client, err := azure.NewClient(a.Version) // ARM requests send User-Agent: pim/<version>
-// NewClient chains: AzureCLI → AzurePowerShell → DeviceCode (if PIM_ALLOW_DEVICE_LOGIN=1)
-
-// Get the principal ID from the ARM token, only for a command that sends it:
-principalID, err := client.PrincipalID(ctx)
-```
-
-### Passing API functions as dependencies (avoid coupling sub-packages to azure.Client)
-
-```go
-// In activate/wizard.go — Deps struct holds func fields:
-type Deps struct {
-    PrincipalID string
-    LoadRoles   func() ([]azure.Role, error)
-    LoadSubs    func(mgID string) ([]azure.ManagementGroup, []azure.Subscription, error)
-    Activate    func(role azure.Role, pid, just string, mins int, scope string) (azure.Outcome, error)
-    // ...
-}
-
-// Root model wires them with closures:
-deps := activate.Deps{
-    LoadRoles: func() ([]azure.Role, error) {
-        return client.GetEligibleRoles()
-    },
-    Activate: func(role azure.Role, pid, just string, mins int, scope string) (azure.Outcome, error) {
-        return client.ActivateRole(role, pid, just, mins, scope)
-    },
-}
-```
-
-### Error handling for HTTP responses
-
-```go
-// errorFromResponse (in internal/azure/client.go) parses Azure error envelopes:
-// {"error":{"code":"...","message":"..."}}
-// Returns: "HTTP 403: AuthorizationFailed - ..."
-
-// Sentinel errors (in internal/azure/errors.go):
-azure.ErrNoCredential  // no credential sources available
-azure.ErrNotEligible   // role not in eligible list
-```
-
----
-
-## State / config patterns
-
-```go
-// Open store (uses ~/.config/pim/ by default):
-store, err := state.New("")
-
-// Read config (hand-editable):
-dur := store.Config.Preferences.DefaultDuration  // e.g. "1h"
-favs := store.Config.Favorites
-
-// Read/write state (auto-managed):
-store.AddRecentJustification("break-glass access")
-store.SaveState()
-
-// Favorites by number key:
-fav, ok := store.FavoriteByKey(1)  // key 1-9
-
-// Atomic write — store uses tmp-file + rename internally
-```
-
-### TOML struct tags
-
-```go
-type Favorite struct {
-    Label    string `toml:"label"`
-    Role     string `toml:"role"`
-    Scope    string `toml:"scope"`
-    Duration string `toml:"duration"`
-    Key      int    `toml:"key"`
-}
-// Zero-value fields are omitted by BurntSushi/toml automatically for pointers/slices.
-// For scalars, use omitzero when zero should be omitted.
-```
-
----
-
-## Table-driven tests
-
-```go
-func TestParseDuration(t *testing.T) {
-    tests := []struct {
-        name  string
-        input string
-        want  int
-    }{
-        {"hours only", "2h", 120},
-        {"minutes only", "30m", 30},
-        {"combined", "1h30m", 90},
-        {"empty fallback", "", 60},
-    }
-    for _, tc := range tests {
-        t.Run(tc.name, func(t *testing.T) {
-            got := parseDurationMinutes(tc.input)
-            if got != tc.want {
-                t.Errorf("parseDurationMinutes(%q) = %d, want %d", tc.input, got, tc.want)
-            }
-        })
-    }
-}
-```
-
-### Testing TUI Update()
-
-```go
-func TestModelUpdate_Quit(t *testing.T) {
-    m := New(fakeDeps())
-    _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyRune, Rune: 'q'})
-    if cmd == nil {
-        t.Fatal("expected quit command, got nil")
-    }
-}
-```
-
----
-
-## Completion scripts
-
-Shell completions live in `internal/completion/completion.go`. Generated at release time by
-`.goreleaser.yaml` — do not invoke completion logic in normal TUI flow.
-
-Flag names are the source of truth: keep `internal/app/config.go` and completion scripts in sync.
-
-## ARM scope matching precedence
-
-`internal/resolve` is the only place that maps role and scope filters to activation targets.
-Headless mode and `rolelist.autoAdvance` both call it.
-
-**Rule**: the target scope is the scope the user named, never the scope of the eligibility.
+Extend `internal/resolve` for a new matching rule. Never add one in a caller.
 
 ```go
 targets, err := resolve.Resolve(ctx, roles, resolve.Request{
-    Roles: roleFilter, Scopes: scopeFilter, ScheduleID: scheduleID,
-}, nil)
+	Roles: roleFilter, Scopes: scopeFilter, ScheduleID: scheduleID,
+}, lookup) // nil lookup in the TUI
 ```
 
-Role precedence in the TUI (highest first):
-1. Exact `schedule_id` match
-2. Exact role name at the recorded `eligibility_scope`
-3. Role name over all roles, exact first, then a substring of one name
+A typed error means that there is no target. Show the error, and activate nothing.
 
-A typed error (`NotExactError`, `NoMatchError`, `AmbiguousError`, `BelowSubscriptionError`)
-means no target. Show it. Never fall back to `role.Scope`.
+## Completion scripts
 
-When adding new scope-matching logic, extend `internal/resolve` — don't inline it.
+A new flag needs a line in `newFlagSet`, in `helpText`, in the README Flags section and in each script of `internal/completion/completion.go`. GoReleaser generates the packaged scripts with `pim completion <shell>`.
 
----
+## Tests
 
-## Parallel async load in Init()
-
-Two-shot `done` channel for fan-out/fan-in of exactly N concurrent loads inside a `tea.Cmd`. No `sync.WaitGroup` needed for small N.
+Send a key to a model:
 
 ```go
-// From rolelist.go Init() — loads roles and active assignments in parallel.
-func (m RoleList) Init() tea.Cmd {
-    return tea.Batch(
-        m.spinner.Init(),
-        func() tea.Msg {
-            var roles []azure.Role
-            var active []azure.ActiveAssignment
-            var rolesErr error
-            done := make(chan struct{}, 2)
-            go func() {
-                roles, rolesErr = m.loadFunc()
-                done <- struct{}{}
-            }()
-            go func() {
-                if m.loadActiveFn != nil {
-                    active, _ = m.loadActiveFn()
-                }
-                done <- struct{}{}
-            }()
-            <-done
-            <-done
-            return roleListLoadMsg{roles: roles, active: active, err: rolesErr}
-        },
-    )
-}
+m, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 ```
 
-Use a buffered channel of size N. Both goroutines send; the outer func receives N times. Results are collected into a single message type returned to `Update`.
-
----
-
-## favoritePending exit-routing sentinel
-
-A single `bool` on the root model distinguishes wizard entry points with different exit semantics. Pattern applies whenever the same sub-flow has multiple callers that need different post-completion behaviour.
-
-```go
-// AppModel field:
-favoritePending bool
-
-// Set at call site — only the dashboard shortcut path sets it:
-case dashboard.ActivateMsg:
-    cmd := m.startWizard(msg.Favorite, msg.Favorite != nil && msg.Favorite.Complete())
-    // autoSubmit=true also sets m.favoritePending=true inside startWizard
-
-// WizardDoneMsg handler branches on the flag:
-case activate.WizardDoneMsg:
-    if m.favoritePending {
-        m.favoritePending = false
-        summary, err := buildActivationSummary(msg.Results)
-        m.dashboardModel.SetNotice(strings.TrimRight(summary, "\n"), err != nil)
-        m.screen = ScreenDashboard
-        return m, nil
-    }
-    m.exitSummary, m.exitErr = buildActivationSummary(msg.Results)
-    return m, tea.Quit
-
-// MUST also clear on cancel — or it leaks into the next activation:
-case activate.WizardCancelMsg:
-    m.favoritePending = false
-    m.screen = ScreenDashboard
-    return m, nil
-```
-
----
-
-## ErrSilent exit pattern
-
-Typed sentinel error so `main` knows the error was already printed to stdout. Caller exits 1 without printing again.
-
-```go
-// In tui/app.go:
-var ErrSilent = errors.New("silent")
-
-// Set when activation completed with failures already printed:
-m.exitErr = ErrSilent
-
-// In main.go:
-if err := run(); err != nil {
-    if !errors.Is(err, tui.ErrSilent) {
-        fmt.Fprintln(os.Stderr, err)
-    }
-    os.Exit(1)
-}
-```
-
-Avoids the common anti-pattern of `os.Exit(1)` inside library code or double-printing errors.
-
----
-
-## Capture relationships at expansion time (subRoleMap)
-
-When flattening a 1→N expansion (e.g. MG → subscriptions), build a side-channel
-index during the walk so downstream functions receive exact objects — not
-reconstructable IDs.
-
-```go
-// In buildSearchHits — the expansion walk:
-subRoleMap := map[string]map[string]azure.Role{}
-
-add := func(role azure.Role, subID, display, mg, eligibilityScope string) {
-    key := strings.ToLower(subID)
-    // ... accumulate SearchHit fields ...
-    if _, ok := subRoleMap[key]; !ok {
-        subRoleMap[key] = map[string]azure.Role{}
-    }
-    rn := strings.ToLower(role.RoleName)
-    if _, ok := subRoleMap[key][rn]; !ok {
-        subRoleMap[key][rn] = role // first-writer-wins
-    }
-}
-// Return alongside hits:
-return hits, subRoleMap, nil
-
-// In tomlFromHits — direct O(1) lookup, no reconstruction:
-role, ok := subRoleMap[strings.ToLower(h.SubscriptionID)][strings.ToLower(roleName)]
-if !ok {
-    continue
-}
-// role.EligibilityScheduleID and role.Scope are exact — no guessing.
-```
-
-**Rule:** never reconstruct the granting `azure.Role` from `SearchHit` string
-fields (ManagementGroup, EligibilityScope) after the fact. Capture it during
-the walk. See `anti-patterns.md` for the wrong approach and `mg-search.md` for
-the full contract.
-
-The cost of getting this wrong: `tomlFromHits` was rewritten six times before
-this design was reached. Every iteration fixed one topology case and broke
-another.
-
----
-
-## buildSearchHits → tomlFromHits data-flow contract
-
-`buildSearchHits` returns `([]SearchHit, map[string]map[string]azure.Role, error)`.
-Both return values must be passed to any TOML-producing function.
-
-Key-casing rules (both write and read sides must match):
-- Outer key: `strings.ToLower(subscriptionID)`
-- Inner key: `strings.ToLower(roleName)`
-
-`SearchHit.EligibleRoles []string` is authoritative for which roles apply to a
-subscription. `subRoleMap` provides the full `azure.Role` object for each.
-They are complementary — do not use one without the other for TOML output.
-
-`SearchHit.ManagementGroup` is the **physical direct parent MG**, not the
-eligibility MG. These differ in deep hierarchies. Never use `ManagementGroup`
-to reconstruct which `azure.Role` granted a given roleName — use `subRoleMap`.
-
-See `mg-search.md` for the full pipeline diagram.
+- `internal/tui/activate/wizard_test.go` drives a whole wizard without a terminal, and records each `Activate` call.
+- `internal/azure/client_test.go` replaces the transport: `newClient(cred, roundTripper)`.
+- `internal/headless/search_test.go` has `searchMock` for `ClientAPI`.
