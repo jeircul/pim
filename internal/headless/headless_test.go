@@ -63,62 +63,6 @@ func TestFilterAssignments(t *testing.T) {
 	}
 }
 
-func TestMatchesAny(t *testing.T) {
-	tests := []struct {
-		s       string
-		filters []string
-		want    bool
-	}{
-		{"Contributor", nil, true},
-		{"Contributor", []string{"contributor"}, true},
-		{"Contributor", []string{"ontrib"}, true},
-		{"Contributor", []string{"Owner"}, false},
-		{"Contributor", []string{"Owner", "ontrib"}, true},
-		{"", []string{"x"}, false},
-	}
-	for _, tc := range tests {
-		got := matchesAny(tc.s, tc.filters)
-		if got != tc.want {
-			t.Errorf("matchesAny(%q, %v) = %v, want %v", tc.s, tc.filters, got, tc.want)
-		}
-	}
-}
-
-func TestMatchBest(t *testing.T) {
-	tests := []struct {
-		name    string
-		s       string
-		filters []string
-		want    bool
-		wantErr bool
-	}{
-		{"empty filters", "Contributor", nil, true, false},
-		{"exact match", "Reader", []string{"Reader"}, true, false},
-		{"exact case-insensitive", "Reader", []string{"reader"}, true, false},
-		{"exact does not match partial (per-candidate)", "Reader (privileged)", []string{"Reader"}, true, false},
-		{"single substring accepted", "Contributor", []string{"ontrib"}, true, false},
-		{"no match", "Contributor", []string{"Owner"}, false, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := matchBest(tc.s, tc.filters)
-			if tc.wantErr {
-				if err == nil {
-					t.Errorf("matchBest() want error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Errorf("matchBest() unexpected error: %v", err)
-				return
-			}
-			if got != tc.want {
-				t.Errorf("matchBest(%q, %v) = %v, want %v", tc.s, tc.filters, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPartitionDeactivatable(t *testing.T) {
 	exp := time.Now().Add(time.Hour).Format(time.RFC3339)
 	assignments := []azure.ActiveAssignment{

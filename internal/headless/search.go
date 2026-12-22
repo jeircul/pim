@@ -25,12 +25,8 @@ type SearchHit struct {
 	eligibilityMGs []string
 }
 
-// runSearch lists PIM-eligible subscriptions, optionally filtered by query.
-func runSearch(ctx context.Context, a *app.App, client ClientAPI, out io.Writer) error {
-	return runSearchWithErr(ctx, a, client, out, noopWriter{})
-}
-
-// runSearchWithErr is the full implementation; errOut receives warnings and progress.
+// runSearchWithErr lists PIM-eligible subscriptions, optionally filtered by query.
+// errOut receives warnings and progress.
 func runSearchWithErr(ctx context.Context, a *app.App, client ClientAPI, out io.Writer, errOut io.Writer) error {
 	progressf(errOut, "loading eligible roles")
 	roles, err := client.GetEligibleRoles(ctx)
@@ -420,8 +416,3 @@ func filterHitsByMG(hits []SearchHit, filter string) []SearchHit {
 	}
 	return sub
 }
-
-// noopWriter discards all writes.
-type noopWriter struct{}
-
-func (noopWriter) Write(p []byte) (int, error) { return len(p), nil }

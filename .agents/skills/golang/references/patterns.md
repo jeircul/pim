@@ -146,7 +146,7 @@ theme.Accent.Render("text")                                   // WRONG — color
 
 ```go
 // In app.go — Connect() wires everything:
-client, err := azure.NewClient(ctx)
+client, err := azure.NewClient(a.Version) // ARM requests send User-Agent: pim/<version>
 // NewClient chains: AzureCLI → AzurePowerShell → DeviceCode (if PIM_ALLOW_DEVICE_LOGIN=1)
 
 // Get the principal ID from the ARM token, only for a command that sends it:

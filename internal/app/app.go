@@ -31,7 +31,7 @@ func New(cfg Config, version string) (*App, error) {
 
 // Connect creates the Azure client and validates credentials.
 func (a *App) Connect(_ context.Context) error {
-	client, err := azure.NewClient()
+	client, err := azure.NewClient(a.Version)
 	if err != nil {
 		return err
 	}

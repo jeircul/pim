@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   verify:
@@ -43,14 +42,23 @@ jobs:
           go mod download
           go mod verify
           git diff --exit-code go.mod go.sum
+          go mod tidy -diff
+
+      - name: Run go vet
+        run: go vet ./...
 
       - name: Run tests
-        id: run-tests
-        continue-on-error: true
-        run: go test ./...
+        run: go test -race ./...
 
-      - name: Create issue on failure
-        if: steps.run-tests.outcome == 'failure' && github.event_name == 'push'
+  report:
+    name: Create issue on failure
+    needs: verify
+    if: failure() && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Create issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -73,11 +81,7 @@ jobs:
                   `- Workflow run: ${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
                   `- Trigger: ${context.eventName}`,
                   '',
-                  'Please inspect the workflow logs and address the failing tests.'
+                  'Please inspect the workflow logs and fix the failing step.'
                 ].join('\n')
               });
             }
-
-      - name: Fail workflow when tests fail
-        if: steps.run-tests.outcome == 'failure'
-        run: exit 1

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -121,7 +122,7 @@ func TestRunSearchDirectSubRole(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -143,7 +144,7 @@ func TestRunSearchDirectSubRoleDirect(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -165,7 +166,7 @@ func TestRunSearchMGRoleExpandsToSubs(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -190,7 +191,7 @@ func TestRunSearchRGRoleExcluded(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "no matching") {
@@ -210,7 +211,7 @@ func TestRunSearchMergesSameSubMultipleRoles(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var hits []SearchHit
@@ -234,7 +235,7 @@ func TestRunSearchQueryExactGUID(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("guid-aaa", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("guid-aaa", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -254,7 +255,7 @@ func TestRunSearchQuerySubstringDisplayName(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("alpha", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("alpha", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -274,7 +275,7 @@ func TestRunSearchExactWinsOverSubstring(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("Prod", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("Prod", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -293,7 +294,7 @@ func TestRunSearchNoMatches(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("nope", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("nope", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "no matching eligible subscriptions") {
@@ -308,7 +309,7 @@ func TestRunSearchNoMatchesJSON(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("nope", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("nope", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := strings.TrimSpace(buf.String())
@@ -324,7 +325,7 @@ func TestRunSearchJSONShape(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var hits []SearchHit
@@ -358,7 +359,7 @@ func TestRunSearchMGCacheReused(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if mock.mgSubsCalls.Load() != 1 {
@@ -443,7 +444,7 @@ func TestRunSearchJSONPreservesGUIDCase(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var hits []SearchHit
@@ -485,7 +486,7 @@ func TestRunSearchMGFilter(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeAppMG("example-mg"), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeAppMG("example-mg"), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -536,7 +537,7 @@ func TestRunSearchDirectSubGetsMGFromParents(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var hits []SearchHit
@@ -564,7 +565,7 @@ func TestRunSearchDirectSubMGBlankWhenNoWalk(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var hits []SearchHit
@@ -594,7 +595,7 @@ func TestRunSearchMGFilterIncludesDirectSub(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeAppMG("mg-a"), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeAppMG("mg-a"), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -621,7 +622,7 @@ func TestRunSearchMGFilterUnion(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeAppMG("example-mg"), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeAppMG("example-mg"), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -667,7 +668,7 @@ func TestRunSearchMGFilterMatchesEligibilityOrPhysicalParent(t *testing.T) {
 			a := makeAppMG(tc.filter)
 			a.Config.Output = app.OutputJSON
 			var buf bytes.Buffer
-			if err := runSearch(t.Context(), a, mock, &buf); err != nil {
+			if err := runSearchWithErr(t.Context(), a, mock, &buf, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			var hits []SearchHit
@@ -700,7 +701,7 @@ func TestBuildSearchHitsMGColumnUsesDirectParent(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputJSON), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputJSON), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var hits []SearchHit
@@ -780,7 +781,7 @@ func TestRunSearchMGFilterNoMatch(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeAppMG("nonexistent-mg"), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeAppMG("nonexistent-mg"), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -829,7 +830,7 @@ func TestRunSearchDirectSubRoleShowsDirect(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "(direct)") {
@@ -849,7 +850,7 @@ func TestRunSearchMGRoleNoDirectLabel(t *testing.T) {
 		},
 	}
 	var buf bytes.Buffer
-	if err := runSearch(t.Context(), makeApp("", app.OutputTable), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTable), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(buf.String(), "(direct)") {
@@ -874,7 +875,7 @@ func TestBuildSearchHitsMGFilterSkipsUnrelatedMG(t *testing.T) {
 		searchMGRole(scopeB, "Reader"),
 	}
 
-	hits, _, err := buildSearchHits(t.Context(), mock, roles, map[string]string{}, "example-mg-b", noopWriter{})
+	hits, _, err := buildSearchHits(t.Context(), mock, roles, map[string]string{}, "example-mg-b", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,7 +929,7 @@ func TestRunSearchTOMLOutput(t *testing.T) {
 		},
 	}
 	var buf strings.Builder
-	if err := runSearch(t.Context(), makeApp("", app.OutputTOML), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTOML), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -974,7 +975,7 @@ func TestTomlFromHitsParentChildMG(t *testing.T) {
 		},
 	}
 	var buf strings.Builder
-	if err := runSearch(t.Context(), makeApp("", app.OutputTOML), mock, &buf); err != nil {
+	if err := runSearchWithErr(t.Context(), makeApp("", app.OutputTOML), mock, &buf, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()

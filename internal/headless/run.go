@@ -307,49 +307,6 @@ func filterAssignments(assignments []azure.ActiveAssignment, roleFilters, scopeF
 	return out, nil
 }
 
-// matchesAny reports whether s contains any filter as a substring (case-insensitive).
-func matchesAny(s string, filters []string) bool {
-	if len(filters) == 0 {
-		return true
-	}
-	sl := strings.ToLower(s)
-	for _, f := range filters {
-		if strings.Contains(sl, strings.ToLower(f)) {
-			return true
-		}
-	}
-	return false
-}
-
-// matchBest returns true if s matches any filter using exact-first, substring-fallback policy.
-// Returns an ambiguity error if multiple substring matches exist and no exact match was found.
-// This is a per-candidate check; for global policy use resolve.Select.
-func matchBest(s string, filters []string) (bool, error) {
-	if len(filters) == 0 {
-		return true, nil
-	}
-	sl := strings.ToLower(s)
-	for _, f := range filters {
-		if sl == strings.ToLower(f) {
-			return true, nil
-		}
-	}
-	var subHits []string
-	for _, f := range filters {
-		if strings.Contains(sl, strings.ToLower(f)) {
-			subHits = append(subHits, f)
-		}
-	}
-	if len(subHits) == 0 {
-		return false, nil
-	}
-	if len(subHits) > 1 {
-		return false, fmt.Errorf("'%s' is ambiguous: matched '%s' — use exact name",
-			subHits[0], strings.Join(subHits, "', '"))
-	}
-	return true, nil
-}
-
 // partitionDeactivatable splits assignments into ones safe to deactivate
 // versus ones that should be skipped: inherited (group membership, cannot
 // self-deactivate) and permanent (no expiry, not PIM-activated).
