@@ -12,6 +12,7 @@ func TestFilterAssignments(t *testing.T) {
 		{RoleName: "Contributor", Scope: "/subscriptions/aaa", ScopeDisplay: "My-Sub-A"},
 		{RoleName: "Reader", Scope: "/subscriptions/bbb", ScopeDisplay: "My-Sub-B"},
 		{RoleName: "Owner", Scope: "/subscriptions/aaa/resourceGroups/rg1", ScopeDisplay: "rg1"},
+		{RoleName: "Contributor", Scope: testMGScope, ScopeDisplay: "My/Group"},
 	}
 
 	tests := []struct {
@@ -21,7 +22,7 @@ func TestFilterAssignments(t *testing.T) {
 		wantLen      int
 		wantErr      bool
 	}{
-		{"no filters returns all", nil, nil, 3, false},
+		{"no filters returns all", nil, nil, 4, false},
 		{"role filter", []string{"Reader"}, nil, 1, false},
 		{"scope ARM path filter", nil, []string{"/subscriptions/aaa"}, 2, false},
 		{"role+scope", []string{"Owner"}, []string{"/subscriptions/aaa"}, 1, false},
@@ -33,6 +34,12 @@ func TestFilterAssignments(t *testing.T) {
 		{"ARM match wins over a display substring", nil, []string{"/subscriptions/bbb/"}, 1, false},
 		{"blank scope matches nothing", nil, []string{""}, 0, false},
 		{"slash scope matches nothing", nil, []string{"/"}, 0, false},
+		{"subscriptions collection matches nothing", nil, []string{"/subscriptions"}, 0, false},
+		{"subscriptions collection with slash matches nothing", nil, []string{"/subscriptions/"}, 0, false},
+		{"providers collection matches nothing", nil, []string{"/providers"}, 0, false},
+		{"management group collection matches nothing", nil, []string{"/providers/Microsoft.Management/managementGroups"}, 0, false},
+		{"management group path matches its own assignment", nil, []string{testMGScope}, 1, false},
+		{"display name with a slash", nil, []string{"My/Group"}, 1, false},
 		{"blank role matches nothing", []string{" "}, []string{"/subscriptions/bbb"}, 0, false},
 	}
 

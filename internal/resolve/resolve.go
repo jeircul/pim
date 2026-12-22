@@ -33,7 +33,7 @@ type Target struct {
 	Role  azure.Role
 	Scope string
 	// Trusted is true when Role is the only management group eligibility left
-	// and nothing confirmed that Scope lies under it.
+	// and nothing confirmed that the subscription in Scope lies under it.
 	Trusted bool
 }
 
@@ -42,14 +42,16 @@ type Target struct {
 type MGLookup func(ctx context.Context, mgID string) (subs map[string]struct{}, warnings []string, err error)
 
 // Resolve returns the activation targets for req. Each scope filter must name
-// one scope that an eligible role covers, else Resolve returns a typed error and
-// no targets. The result does not depend on the order of roles. A nil lookup
-// disables management group membership checks.
+// one scope that an eligible role covers, and each role filter must yield a
+// target, else Resolve returns a typed error and no targets. The result does not
+// depend on the order of roles. A nil lookup disables management group
+// membership checks.
 func Resolve(ctx context.Context, roles []azure.Role, req Request, lookup MGLookup) ([]Target, error) {
-	candidates, err := selectRoles(sortedRoles(roles), req)
+	picks, err := selectRoles(sortedRoles(roles), req)
 	if err != nil {
 		return nil, err
 	}
+	candidates := slices.Compact(sortedRoles(slices.Concat(picks...)))
 	if len(req.Scopes) == 0 {
 		return nil, &ScopeRequiredError{Candidates: describe(candidates)}
 	}
@@ -57,6 +59,7 @@ func Resolve(ctx context.Context, roles []azure.Role, req Request, lookup MGLook
 	groups := groupByDefinition(candidates)
 	members := &membership{lookup: lookup, cache: map[string]mgResult{}}
 	seen := map[string]struct{}{}
+	granted := map[string]struct{}{}
 	var targets []Target
 	for _, filter := range req.Scopes {
 		named, err := nameScope(filter, candidates)
@@ -65,7 +68,7 @@ func Resolve(ctx context.Context, roles []azure.Role, req Request, lookup MGLook
 		}
 		covered := false
 		for _, group := range groups {
-			role, trusted, err := members.cover(ctx, group, named)
+			role, trusted, err := members.cover(ctx, group, named, filter)
 			if err != nil {
 				return nil, err
 			}
@@ -73,6 +76,7 @@ func Resolve(ctx context.Context, roles []azure.Role, req Request, lookup MGLook
 				continue
 			}
 			covered = true
+			granted[definitionKey(*role)] = struct{}{}
 			key := definitionKey(*role) + "|" + strings.ToLower(named)
 			if _, ok := seen[key]; ok {
 				continue
@@ -82,6 +86,11 @@ func Resolve(ctx context.Context, roles []azure.Role, req Request, lookup MGLook
 		}
 		if !covered {
 			return nil, &NoMatchError{Flag: flagScope, Filter: filter, Warnings: members.warnings}
+		}
+	}
+	for i, pick := range picks {
+		if !slices.ContainsFunc(pick, func(r azure.Role) bool { _, ok := granted[definitionKey(r)]; return ok }) {
+			return nil, &NoMatchError{Flag: flagRole, Filter: req.Roles[i], Scopes: req.Scopes, Warnings: members.warnings}
 		}
 	}
 	return targets, nil
@@ -141,33 +150,37 @@ func sortedRoles(roles []azure.Role) []azure.Role {
 	})
 }
 
-func selectRoles(roles []azure.Role, req Request) ([]azure.Role, error) {
+func selectRoles(roles []azure.Role, req Request) ([][]azure.Role, error) {
 	if req.ScheduleID != "" {
 		for _, r := range roles {
 			if strings.EqualFold(r.EligibilityScheduleID, req.ScheduleID) {
-				return []azure.Role{r}, nil
+				return [][]azure.Role{{r}}, nil
 			}
 		}
+	}
+	if len(req.Roles) == 0 {
+		return nil, &RoleRequiredError{}
 	}
 	names := make([]string, len(roles))
 	for i, r := range roles {
 		names[i] = r.RoleName
 	}
-	idx, err := Select(names, req.Roles, flagRole)
-	if err != nil {
-		return nil, err
+	picks := make([][]azure.Role, len(req.Roles))
+	for i, filter := range req.Roles {
+		idx, err := Select(names, []string{filter}, flagRole)
+		if err != nil {
+			return nil, err
+		}
+		if len(idx) == 0 {
+			return nil, &NoMatchError{Flag: flagRole, Filter: filter}
+		}
+		for _, j := range idx {
+			picks[i] = append(picks[i], roles[j])
+		}
 	}
-	if len(idx) == 0 {
-		return nil, &NoMatchError{Flag: flagRole, Filter: strings.Join(req.Roles, "', '")}
-	}
-	out := make([]azure.Role, len(idx))
-	for i, j := range idx {
-		out[i] = roles[j]
-	}
-	return out, nil
+	return picks, nil
 }
 
-// nameScope returns the one ARM scope that filter names exactly.
 func nameScope(filter string, candidates []azure.Role) (string, error) {
 	f := trimScope(filter)
 	if f == "" {
@@ -211,16 +224,13 @@ type mgResult struct {
 	err  error
 }
 
-// membership caches management group lookups for one Resolve call.
 type membership struct {
 	lookup   MGLookup
 	cache    map[string]mgResult
 	warnings []string
 }
 
-// cover picks the eligibility that covers named, or nil when none does.
-// eligibilities all grant the same role definition.
-func (m *membership) cover(ctx context.Context, eligibilities []azure.Role, named string) (role *azure.Role, trusted bool, err error) {
+func (m *membership) cover(ctx context.Context, eligibilities []azure.Role, named, filter string) (role *azure.Role, trusted bool, err error) {
 	var direct *azure.Role
 	var groups []azure.Role
 	var groupIDs []string
@@ -243,12 +253,17 @@ func (m *membership) cover(ctx context.Context, eligibilities []azure.Role, name
 	if subID == "" || len(groups) == 0 {
 		return nil, false, nil
 	}
+	if subscription := "/subscriptions/" + subID; !strings.EqualFold(named, subscription) {
+		return nil, false, &BelowSubscriptionError{
+			Filter: filter, Role: groups[0].RoleName, Subscription: subscription, Eligibilities: describe(groups),
+		}
+	}
 	if len(groups) == 1 {
 		return &groups[0], true, nil
 	}
 	if m.lookup == nil {
 		return nil, false, &AmbiguousError{
-			Flag: flagScope, Filter: named, Candidates: describe(groups),
+			Flag: flagScope, Filter: filter, Candidates: describe(groups),
 			Hint: "several management groups grant this role; use a favorite with a schedule_id from pim search",
 		}
 	}
@@ -293,8 +308,6 @@ func groupByDefinition(roles []azure.Role) [][]azure.Role {
 	return groups
 }
 
-// definitionKey identifies a role definition across scopes. Azure prefixes the
-// definition ID with the scope it was read at, so only the last segment counts.
 func definitionKey(r azure.Role) string {
 	id := r.RoleDefinitionID[strings.LastIndex(r.RoleDefinitionID, "/")+1:]
 	return strings.ToLower(cmp.Or(id, r.RoleName))

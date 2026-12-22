@@ -446,7 +446,7 @@ func eligibleRole(name, scope, display string) azure.Role {
 
 func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
 	user := &azure.User{ID: "uid-1"}
-	mgReader := eligibleRole("Reader", testMGScope, "Platform Landing Zones")
+	mgReader := eligibleRole("Reader", testMGScope, "My Mgmt Group")
 	subReader := eligibleRole("Reader", testSub, "my-subscription")
 	otherReader := eligibleRole("Reader", "/subscriptions/00000000-0000-0000-0000-000000000001", "my-other-subscription")
 
@@ -458,13 +458,13 @@ func TestRunActivateTargetsOnlyTheNamedScope(t *testing.T) {
 		want     []string
 		wantErr  string
 	}{
-		{"substring of a management group display", []azure.Role{mgReader}, "Reader", []string{"platform"}, nil, "Platform Landing Zones (" + testMGScope + ")"},
+		{"substring of a management group display", []azure.Role{mgReader}, "Reader", []string{"mgmt"}, nil, "My Mgmt Group (" + testMGScope + ")"},
 		{"substring of a subscription display", []azure.Role{subReader}, "Reader", []string{"subscr"}, nil, "my-subscription (" + testSub + ")"},
 		{"no scope", []azure.Role{mgReader, subReader}, "Reader", nil, nil, "--scope"},
 		{"blank scope", []azure.Role{subReader}, "Reader", []string{""}, nil, "--scope"},
 		{"one bad scope blocks the good one", []azure.Role{subReader}, "Reader", []string{testSub, "nope"}, nil, "nope"},
 		{"role substring over two rows of one role", []azure.Role{subReader, otherReader}, "Read", []string{testSub}, []string{testSub}, ""},
-		{"resource group under a management group", []azure.Role{mgReader}, "Reader", []string{testSub + "/resourceGroups/my-rg"}, []string{testSub + "/resourcegroups/my-rg"}, ""},
+		{"resource group under a management group", []azure.Role{mgReader}, "Reader", []string{testSub + "/resourceGroups/my-rg"}, nil, "use --scope " + testSub},
 		{"exact management group ID", []azure.Role{mgReader}, "Reader", []string{"my-mgmt-group"}, []string{azure.NormalizeScope(testMGScope)}, ""},
 	}
 	for _, tc := range tests {
@@ -516,25 +516,42 @@ func TestRunActivateLooksUpSubscriptionAcrossManagementGroups(t *testing.T) {
 }
 
 func TestRunActivateTrustedFailureHintsAtManagementGroup(t *testing.T) {
+	const hint = "subscription not confirmed under management group my-mgmt-group, check with pim search: "
 	user := &azure.User{ID: "uid-1"}
-	apiErr := &azure.APIError{StatusCode: 400, Code: "InvalidRequest"}
-	a := newTestApp(t, app.Config{
-		Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
-	})
-	client := &mockClient{
-		user:        user,
-		eligible:    []azure.Role{eligibleRole("Reader", testMGScope, "A")},
-		activateErr: apiErr,
+	tests := []struct {
+		name     string
+		code     string
+		eligible string
+		wantHint bool
+	}{
+		{"insufficient permissions", "InsufficientPermissions", testMGScope, true},
+		{"authorization failed", "AuthorizationFailed", testMGScope, true},
+		{"subscription not found", "SubscriptionNotFound", testMGScope, true},
+		{"unrelated error", "RoleAssignmentRequestPolicyValidationFailed", testMGScope, false},
+		{"direct eligibility", "InsufficientPermissions", testSub, false},
 	}
-	err := runActivate(t.Context(), a, client, user, io.Discard)
-	if !errors.Is(err, apiErr) {
-		t.Fatalf("error %v does not wrap the API error", err)
-	}
-	if want := "the subscription may not be under my-mgmt-group; check with pim search"; !strings.Contains(err.Error(), want) {
-		t.Errorf("error %q does not contain %q", err, want)
-	}
-	if client.mgSubsCalls != 0 {
-		t.Errorf("mgSubsCalls = %d, want 0 for a single management group", client.mgSubsCalls)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := &azure.APIError{StatusCode: 400, Code: tc.code}
+			a := newTestApp(t, app.Config{
+				Command: app.CmdActivate, Roles: []string{"Reader"}, Scopes: []string{testSub}, TimeStr: "1h", Justification: "test",
+			})
+			client := &mockClient{user: user, eligible: []azure.Role{eligibleRole("Reader", tc.eligible, "A")}, activateErr: apiErr}
+			err := runActivate(t.Context(), a, client, user, io.Discard)
+			if !errors.Is(err, apiErr) {
+				t.Fatalf("error %v does not wrap the API error", err)
+			}
+			want := apiErr.Error()
+			if tc.wantHint {
+				want = hint + want
+			}
+			if err.Error() != want {
+				t.Errorf("error = %q, want %q", err, want)
+			}
+			if client.mgSubsCalls != 0 {
+				t.Errorf("mgSubsCalls = %d, want 0 for a single management group", client.mgSubsCalls)
+			}
+		})
 	}
 }
 

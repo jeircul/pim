@@ -19,18 +19,20 @@ const (
 	guid3    = "00000000-0000-0000-0000-000000000003"
 	guidNone = "00000000-0000-0000-0000-000000000009"
 
-	mgA  = "/providers/microsoft.management/managementgroups/my-mgmt-group"
-	mgB  = "/providers/microsoft.management/managementgroups/my-other-mgmt-group"
-	sub1 = "/subscriptions/" + guid1
-	sub2 = "/subscriptions/" + guid2
-	sub3 = "/subscriptions/" + guid3
-	rg1  = sub1 + "/resourcegroups/my-rg"
-	res1 = rg1 + "/providers/Microsoft.Storage/storageAccounts/mystorage"
+	mgA     = "/providers/microsoft.management/managementgroups/my-mgmt-group"
+	mgB     = "/providers/microsoft.management/managementgroups/my-other-mgmt-group"
+	mgChild = "/providers/microsoft.management/managementgroups/my-child-mgmt-group"
+	mgOther = "/providers/microsoft.management/managementgroups/my-third-mgmt-group"
+	sub1    = "/subscriptions/" + guid1
+	sub2    = "/subscriptions/" + guid2
+	sub3    = "/subscriptions/" + guid3
+	rg1     = sub1 + "/resourcegroups/my-rg"
+	res1    = rg1 + "/providers/Microsoft.Storage/storageAccounts/mystorage"
 )
 
 var displays = map[string]string{
-	mgA:  "Platform Landing Zones",
-	mgB:  "Sandbox Landing Zones",
+	mgA:  "My Mgmt Group",
+	mgB:  "My Other Mgmt Group",
 	sub1: "my-subscription",
 	sub2: "my-second-subscription",
 	rg1:  "my-rg",
@@ -80,21 +82,21 @@ func TestResolve(t *testing.T) {
 	}{
 		{
 			name: "substring of a management group display", roles: []azure.Role{readerMG},
-			req:     Request{Roles: []string{"Reader"}, Scopes: []string{"platform"}},
-			wantErr: &NotExactError{Filter: "platform", Candidates: []string{"Platform Landing Zones (" + mgA + ")"}},
+			req:     Request{Roles: []string{"Reader"}, Scopes: []string{"mgmt"}},
+			wantErr: &NotExactError{Filter: "mgmt", Candidates: []string{"My Mgmt Group (" + mgA + ")"}},
 		},
 		{
 			name: "substring with several hits", roles: []azure.Role{readerMG, readerMGB},
-			req: Request{Roles: []string{"Reader"}, Scopes: []string{"landing"}},
-			wantErr: &NotExactError{Filter: "landing", Candidates: []string{
-				"Platform Landing Zones (" + mgA + ")", "Sandbox Landing Zones (" + mgB + ")",
+			req: Request{Roles: []string{"Reader"}, Scopes: []string{"mgmt"}},
+			wantErr: &NotExactError{Filter: "mgmt", Candidates: []string{
+				"My Mgmt Group (" + mgA + ")", "My Other Mgmt Group (" + mgB + ")",
 			}},
 		},
 		{
 			name: "no scope", roles: []azure.Role{reader, readerMG},
 			req: Request{Roles: []string{"Reader"}},
 			wantErr: &ScopeRequiredError{Candidates: []string{
-				"Platform Landing Zones (" + mgA + ")", "my-subscription (" + sub1 + ")",
+				"My Mgmt Group (" + mgA + ")", "my-subscription (" + sub1 + ")",
 			}},
 		},
 		{
@@ -125,8 +127,35 @@ func TestResolve(t *testing.T) {
 		},
 		{
 			name: "resource group under the only management group", roles: []azure.Role{readerMG},
-			req:  Request{Roles: []string{"Reader"}, Scopes: []string{rg1}},
-			want: []Target{{Role: readerMG, Scope: rg1, Trusted: true}},
+			req: Request{Roles: []string{"Reader"}, Scopes: []string{rg1}},
+			wantErr: &BelowSubscriptionError{Filter: rg1, Role: "Reader", Subscription: sub1,
+				Eligibilities: []string{"My Mgmt Group (" + mgA + ")"}},
+		},
+		{
+			name: "resource under several management groups", roles: []azure.Role{readerMG, readerMGB},
+			req: Request{Roles: []string{"Reader"}, Scopes: []string{res1}},
+			wantErr: &BelowSubscriptionError{Filter: res1, Role: "Reader", Subscription: sub1,
+				Eligibilities: []string{"My Mgmt Group (" + mgA + ")", "My Other Mgmt Group (" + mgB + ")"}},
+		},
+		{
+			name: "no role filter", roles: []azure.Role{reader, owner},
+			req:     Request{Scopes: []string{sub1}},
+			wantErr: &RoleRequiredError{},
+		},
+		{
+			name: "no role filter and unknown schedule ID", roles: []azure.Role{reader},
+			req:     Request{Scopes: []string{sub1}, ScheduleID: "gone"},
+			wantErr: &RoleRequiredError{},
+		},
+		{
+			name: "one role typo fails the request", roles: []azure.Role{reader},
+			req:     Request{Roles: []string{"Reader", "Ownr"}, Scopes: []string{sub1}},
+			wantErr: &NoMatchError{Flag: "--role", Filter: "Ownr"},
+		},
+		{
+			name: "each role covers one of the scopes", roles: []azure.Role{reader, owner},
+			req:  Request{Roles: []string{"Reader", "Owner"}, Scopes: []string{sub1, sub2}},
+			want: []Target{{Role: reader, Scope: sub1}, {Role: owner, Scope: sub2}},
 		},
 		{
 			name: "two schedules at one management group count once", roles: []azure.Role{secondSchedule, readerMG},
@@ -149,9 +178,9 @@ func TestResolve(t *testing.T) {
 			want: []Target{{Role: readerMG, Scope: sub2, Trusted: true}, {Role: reader, Scope: sub1}},
 		},
 		{
-			name: "only roles that cover the scope", roles: []azure.Role{reader, owner},
-			req:  Request{Roles: []string{"Reader", "Owner"}, Scopes: []string{sub1}},
-			want: []Target{{Role: reader, Scope: sub1}},
+			name: "role that covers no named scope fails the request", roles: []azure.Role{reader, owner},
+			req:     Request{Roles: []string{"Reader", "Owner"}, Scopes: []string{sub1}},
+			wantErr: &NoMatchError{Flag: "--role", Filter: "Owner", Scopes: []string{sub1}},
 		},
 		{
 			name: "one bad scope fails the request", roles: []azure.Role{reader},
@@ -168,7 +197,7 @@ func TestResolve(t *testing.T) {
 			name: "management group ID equal to a subscription display", roles: []azure.Role{readerMG, mgIDTwin},
 			req: Request{Roles: []string{"Reader"}, Scopes: []string{"my-mgmt-group"}},
 			wantErr: &AmbiguousError{Flag: "--scope", Filter: "my-mgmt-group", Hint: "use the ARM path",
-				Candidates: []string{"Platform Landing Zones (" + mgA + ")", "my-mgmt-group (" + sub1 + ")"}},
+				Candidates: []string{"My Mgmt Group (" + mgA + ")", "my-mgmt-group (" + sub1 + ")"}},
 		},
 		{
 			name: "schedule ID picks the role, not the scope", roles: []azure.Role{readerMG, reader},
@@ -252,6 +281,15 @@ func TestResolveLookup(t *testing.T) {
 		}
 	})
 
+	t.Run("no lookup shows the filter as typed", func(t *testing.T) {
+		filter := strings.ToUpper(sub3) + "/"
+		_, err := Resolve(t.Context(), roles, Request{Roles: req.Roles, Scopes: []string{filter}}, nil)
+		var ambiguous *AmbiguousError
+		if !errors.As(err, &ambiguous) || ambiguous.Filter != filter {
+			t.Errorf("error = %#v, want AmbiguousError for %q", err, filter)
+		}
+	})
+
 	t.Run("skipped child groups are reported with no match", func(t *testing.T) {
 		lookup := func(context.Context, string) (map[string]struct{}, []string, error) {
 			return nil, []string{"skip"}, nil
@@ -304,6 +342,8 @@ type topologyFilter struct {
 	value string
 	// named is the scope the value names. Empty means it names none.
 	named string
+	// below is true when named is a resource group or resource.
+	below bool
 	// token is true when the value is an ID or display name, which names a scope
 	// only when an eligibility exists there.
 	token bool
@@ -320,17 +360,19 @@ func topologyFilters() []topologyFilter {
 		{name: "unknown GUID", value: guidNone, named: "/subscriptions/" + guidNone},
 		{name: "sub path", value: sub1, named: sub1, ancestors: []string{sub1}, group: mgA},
 		{name: "sub path with slash", value: sub1 + "/", named: sub1, ancestors: []string{sub1}, group: mgA},
-		{name: "RG path", value: sub1 + "/resourceGroups/my-rg", named: rg1, ancestors: []string{rg1, sub1}, group: mgA},
-		{name: "RG path sharing a prefix", value: rg1 + "-dev", named: rg1 + "-dev", ancestors: []string{sub1}, group: mgA},
-		{name: "resource path", value: res1, named: res1, ancestors: []string{rg1, sub1}, group: mgA},
+		{name: "RG path", value: sub1 + "/resourceGroups/my-rg", named: rg1, below: true, ancestors: []string{rg1, sub1}, group: mgA},
+		{name: "RG path sharing a prefix", value: rg1 + "-dev", named: rg1 + "-dev", below: true, ancestors: []string{sub1}, group: mgA},
+		{name: "resource path", value: res1, named: res1, below: true, ancestors: []string{rg1, sub1}, group: mgA},
 		{name: "MG path", value: "/providers/Microsoft.Management/managementGroups/my-mgmt-group", named: mgA, ancestors: []string{mgA}},
+		{name: "non-eligible MG path", value: mgOther, named: mgOther},
+		{name: "child MG path", value: mgChild, named: mgChild},
 		{name: "MG ID", value: "my-mgmt-group", named: mgA, token: true, ancestors: []string{mgA}},
 		{name: "MG A display", value: displays[mgA], named: mgA, token: true, ancestors: []string{mgA}},
 		{name: "MG B display", value: displays[mgB], named: mgB, token: true, ancestors: []string{mgB}},
 		{name: "sub display", value: displays[sub1], named: sub1, token: true, ancestors: []string{sub1}},
 		{name: "RG display", value: displays[rg1], named: rg1, token: true, ancestors: []string{rg1, sub1}},
-		{name: "MG display substring", value: "platform"},
-		{name: "shared display substring", value: "landing"},
+		{name: "MG display substring", value: "other mgmt"},
+		{name: "shared display substring", value: "mgmt"},
 		{name: "sub display substring", value: "subscr"},
 		{name: "raw path substring", value: "subscriptions"},
 		{name: "blank", value: ""},
@@ -366,18 +408,15 @@ func checkTopology(t *testing.T, topology []string, filter topologyFilter, looku
 		t.Errorf("result depends on role order: %+v, %v and %+v, %v", got, err, reversed, reversedErr)
 	}
 
-	wantEligibility, wantTrusted := expectedCover(topology, filter, lookup != nil)
-	if wantEligibility == "" {
+	wantEligibility, wantTrusted, wantErr := expectedCover(topology, filter, lookup != nil)
+	if reflect.TypeOf(err) != reflect.TypeOf(wantErr) {
+		t.Fatalf("error = %#v, want type %T", err, wantErr)
+	}
+	if wantErr != nil {
 		if len(got) != 0 {
-			t.Fatalf("targets = %+v, want none", got)
-		}
-		if !isTyped(err) {
-			t.Fatalf("error = %#v, want a typed resolver error", err)
+			t.Errorf("targets = %+v, want none", got)
 		}
 		return
-	}
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(got) != 1 {
 		t.Fatalf("got %d targets, want 1: %+v", len(got), got)
@@ -391,36 +430,38 @@ func checkTopology(t *testing.T, topology []string, filter topologyFilter, looku
 	}
 }
 
-// expectedCover is the oracle: the eligibility that must be linked, or "" when
-// the request must fail.
-func expectedCover(topology []string, filter topologyFilter, hasLookup bool) (eligibility string, trusted bool) {
+// expectedCover is the oracle: the eligibility that must be linked, or the type
+// of error the request must fail with.
+func expectedCover(topology []string, filter topologyFilter, hasLookup bool) (eligibility string, trusted bool, err error) {
+	if filter.value == "" {
+		return "", false, &ScopeRequiredError{}
+	}
 	if filter.named == "" || (filter.token && !slices.Contains(topology, filter.named)) {
-		return "", false
+		for _, scope := range topology {
+			if strings.Contains(strings.ToLower(displays[scope]+" "+scope), strings.ToLower(filter.value)) {
+				return "", false, &NotExactError{}
+			}
+		}
+		return "", false, &NoMatchError{}
 	}
 	for _, scope := range filter.ancestors {
 		if slices.Contains(topology, scope) {
-			return scope, false
+			return scope, false, nil
 		}
 	}
-	if filter.named == mgA || filter.named == mgB || !slices.Contains(topology, mgA) {
-		return "", false
+	namesGroup := strings.HasPrefix(filter.named, "/providers/")
+	switch {
+	case namesGroup || !slices.Contains(topology, mgA):
+		return "", false, &NoMatchError{}
+	case filter.below:
+		return "", false, &BelowSubscriptionError{}
+	case !slices.Contains(topology, mgB):
+		return mgA, true, nil
+	case !hasLookup:
+		return "", false, &AmbiguousError{}
+	case filter.group == "":
+		return "", false, &NoMatchError{}
+	default:
+		return filter.group, false, nil
 	}
-	if !slices.Contains(topology, mgB) {
-		return mgA, true
-	}
-	if !hasLookup {
-		return "", false
-	}
-	return filter.group, false
-}
-
-func isTyped(err error) bool {
-	var (
-		scopeRequired *ScopeRequiredError
-		notExact      *NotExactError
-		noMatch       *NoMatchError
-		ambiguous     *AmbiguousError
-	)
-	return errors.As(err, &scopeRequired) || errors.As(err, &notExact) ||
-		errors.As(err, &noMatch) || errors.As(err, &ambiguous)
 }

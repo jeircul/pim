@@ -3,6 +3,7 @@ package headless
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -151,9 +152,9 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 		scope := target.Scope
 		resp, err := client.ActivateRole(ctx, target.Role, user.ID, cfg.Justification, minutes, scope)
 		if err != nil {
-			if target.Trusted {
-				err = fmt.Errorf("%w (the subscription may not be under %s; check with pim search)",
-					err, azure.ManagementGroupIDFromScope(target.Role.Scope))
+			if target.Trusted && isCoverageError(err) {
+				err = fmt.Errorf("subscription not confirmed under management group %s, check with pim search: %w",
+					azure.ManagementGroupIDFromScope(target.Role.Scope), err)
 			}
 			fmt.Fprintf(os.Stderr, "activate %s@%s: %v\n", target.Role.RoleName, scope, err)
 			lastErr = err
@@ -190,8 +191,19 @@ func runActivate(ctx context.Context, a *app.App, client ClientAPI, user *azure.
 	return a.Store.SaveState()
 }
 
-// subscriptionLookup adapts ListAllSubscriptionsUnderMG to resolve.MGLookup and
-// prints its warnings to stderr.
+func isCoverageError(err error) bool {
+	var apiErr *azure.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch strings.ToLower(apiErr.Code) {
+	case "insufficientpermissions", "authorizationfailed", "subscriptionnotfound":
+		return true
+	default:
+		return false
+	}
+}
+
 func subscriptionLookup(client ClientAPI) resolve.MGLookup {
 	return func(ctx context.Context, mgID string) (map[string]struct{}, []string, error) {
 		list, _, warnings, err := client.ListAllSubscriptionsUnderMG(ctx, mgID)
@@ -206,9 +218,6 @@ func subscriptionLookup(client ClientAPI) resolve.MGLookup {
 	}
 }
 
-// filterAssignments returns the assignments that match the role and scope filters.
-// A scope filter matches assignments at or under it, never above it: --scope <rg>
-// must not deactivate a subscription-wide assignment.
 func filterAssignments(assignments []azure.ActiveAssignment, roleFilters, scopeFilters []string) ([]azure.ActiveAssignment, error) {
 	roleNames := make([]string, len(assignments))
 	displays := make([]string, len(assignments))
@@ -225,12 +234,13 @@ func filterAssignments(assignments []azure.ActiveAssignment, roleFilters, scopeF
 	inScope := make([]bool, len(assignments))
 	for _, sf := range scopeFilters {
 		expanded, _ := azure.ExpandScopeFilter(sf)
-		if strings.Trim(expanded, "/") == "" {
+		named := azure.SubscriptionIDFromScope(expanded) != "" || azure.ManagementGroupIDFromScope(expanded) != ""
+		if !named && strings.HasPrefix(expanded, "/") {
 			continue
 		}
 		armMatch := false
 		for i, a := range assignments {
-			if azure.ScopeIsChildOf(a.Scope, expanded) {
+			if named && azure.ScopeIsChildOf(a.Scope, expanded) {
 				inScope[i] = true
 				armMatch = true
 			}
