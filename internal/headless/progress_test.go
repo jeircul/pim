@@ -23,13 +23,13 @@ func TestProgressIsSilentWhenTheWriterIsNotATerminal(t *testing.T) {
 	}
 }
 
-func TestIsTerminalAcceptsACharacterDevice(t *testing.T) {
+func TestIsTerminalRejectsANonTerminalCharacterDevice(t *testing.T) {
 	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if !isTerminal(f) {
-		t.Errorf("isTerminal(%s) = false, want true", os.DevNull)
+	if isTerminal(f) {
+		t.Errorf("isTerminal(%s) = true, want false", os.DevNull)
 	}
 }
