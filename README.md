@@ -1,18 +1,15 @@
-# ⚡ pim — Azure PIM role elevation manager
+# ⚡ pim: Azure PIM role elevation manager
 
-Terminal UI for activating, deactivating, and inspecting Azure Privileged Identity Management (PIM) role assignments. Mirrors the Azure portal activation flow entirely in your terminal.
+Terminal UI to activate, deactivate and inspect Azure Privileged Identity Management (PIM) role assignments. pim manages Azure resource roles.
 
 ## ✨ Highlights
 
-- 🖥️ Full-screen TUI — dashboard, activation wizard, status, deactivation, favorites management
-- 🎯 Flags pre-fill wizard steps and auto-advance; `--headless` bypasses the TUI for scripting
-- 🔭 Scope tree with `/` filter and viewport scrolling for large tenants
-- 🎨 Adaptive theme — works on light and dark terminals
-- ⭐ Favorites with 1–9 number-key shortcuts for instant re-activation
-- 🕐 Recent elevations — `R` from the dashboard shows the last 10 successful activations; press Enter to re-activate with pre-filled fields
-- 🔍 `pim search [query]` — find eligible subscriptions by name/GUID before activating
-- 💾 TOML state persistence — remembers recent justifications and favorites across sessions
-- 🐚 Shell completions for bash, zsh, and fish
+- 🖥️ Full-screen TUI: activation wizard, status, deactivation, favorites and recent activations
+- 🎯 Flags pre-fill the wizard; `--headless` runs without the TUI, for scripts
+- 🔭 Scope tree with a `/` filter: activate a management group role on one subscription
+- ⭐ Favorites on the number keys `1` to `9`
+- 🔍 `pim search` finds the subscriptions you are eligible for
+- 🐚 Shell completions for bash, zsh and fish
 
 ## 📦 Install
 
@@ -28,10 +25,9 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/jeircul/pim/main/scripts/install.ps1 | iex
 ```
 
-`~/.local/bin` (Unix) or `%LOCALAPPDATA%\Programs\pim` (Windows) must be on `PATH`.
-
-Both scripts verify the downloaded archive against `pim_checksums.txt` before
-installing it, and refuse to install on a mismatch.
+- `~/.local/bin` (macOS, Linux) or `%LOCALAPPDATA%\Programs\pim` (Windows) must be on `PATH`.
+- Both scripts check the archive against `pim_checksums.txt`, and install nothing on a mismatch.
+- On macOS and Linux, `INSTALL_DIR` sets another directory, and `| bash -s -- vX.Y.Z` installs one version.
 
 ### ⬆️ Update
 
@@ -47,57 +43,51 @@ pim update --pre     # include pre-releases
 - On Windows, the previous binary stays as `pim.exe.old` until the next `pim update`.
 - A build from source does not update itself. Use the install script.
 - GitHub limits anonymous requests per IP address. If pim reports the limit, wait or use the install script.
-- Versions up to `v0.10.0` do not have `pim update`. Run the install script once.
+- A version without `pim update` needs the install script once.
 
 ### 🔏 Verify a release yourself
 
-Releases are signed with [cosign](https://github.com/sigstore/cosign) keyless
-signing, and ship an SPDX SBOM for every archive. The checksum file is the
-signed artifact, and it covers every other file in the release.
+[cosign](https://github.com/sigstore/cosign) signs the checksum file of each release. The checksum file covers every archive and its SPDX SBOM.
 
 ```sh
-# Download the checksum file and its Sigstore bundle (signature and certificate)
-gh release download vX.Y.Z --pattern 'pim_checksums.txt*'
+# Download one archive, the checksum file and its Sigstore bundle
+gh release download vX.Y.Z --repo jeircul/pim --pattern 'pim_checksums.txt*' --pattern 'pim_linux_amd64.tar.gz'
 
+# With cosign 2, add --new-bundle-format
 cosign verify-blob pim_checksums.txt \
   --bundle pim_checksums.txt.sigstore.json \
-  --certificate-identity-regexp 'https://github.com/jeircul/pim/.github/workflows/release.yml@.*' \
+  --certificate-identity https://github.com/jeircul/pim/.github/workflows/release.yml@refs/tags/vX.Y.Z \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-# Then check any archive against the now-trusted checksum file
+# Then check the archive against the verified checksum file
 sha256sum -c pim_checksums.txt --ignore-missing
 ```
 
-`pim update` runs this check for the exact release tag when `cosign` is on `PATH`.
-
 ## 🚀 Quick start
 
+Sign in with `az login` or `Connect-AzAccount` first.
+
 ```sh
-pim                          # TUI dashboard — shows active elevations and favorites
-pim activate                 # launch activation wizard from step 1
-pim deactivate               # select and deactivate active elevations
-pim status                   # view active and eligible roles
-pim status --headless        # print active roles only
-pim search my-subscription   # find eligible subscriptions matching "my-subscription"
-pim search 00000000-...      # find by subscription GUID
-pim update                   # update pim to the latest stable release
-pim --version                # print version
+pim                          # open the dashboard
+pim activate                 # open the activation wizard
+pim deactivate               # select active roles and deactivate them
+pim status                   # show active and eligible roles
+pim search my-subscription   # find eligible subscriptions by name or GUID
 pim help                     # print every command and flag
 ```
 
+Dashboard keys: `a` activate, `s` status, `D` deactivate, `f` favorites, `R` recent, `1` to `9` favorite shortcut, `?` help, `q` quit.
+
 ### 🏎️ Flag acceleration
 
-Flags pre-fill wizard fields and skip steps when enough information is provided:
+Flags pre-fill the wizard. The wizard skips a step when the flags answer it:
 
 ```sh
-# Pre-filter the role list
+# Go to the scope tree, when exactly one eligibility has this role name
 pim activate --role Reader
 
-# Jump straight to options step — exact display name of a scope you are eligible at
+# Go to the options step: exact display name of a scope you are eligible at
 pim activate --role Reader --scope my-subscription
-
-# Bare subscription GUID expands to /subscriptions/<guid>
-pim activate --role Reader --scope 00000000-0000-0000-0000-000000000000
 
 # Submit without the confirm step, then quit with a summary
 pim activate \
@@ -108,34 +98,29 @@ pim activate \
   --yes
 ```
 
-Use the subscription GUID from `pim search` as `--scope` for headless activation. `pim search --output toml` emits the correct subscription ARM path for favorites.
-
-### 🤖 Headless mode (scripting / CI)
+### 🤖 Headless mode (scripts and CI)
 
 ```sh
 # Activate: --role and --scope are required
-# --time defaults to default_duration in config.toml, else 1h
-# --scope takes an ARM path, a subscription GUID, or the exact name of an eligible scope
 pim activate --headless \
   --role Reader \
   --scope 00000000-0000-0000-0000-000000000000 \
   --time 1h \
   --justification "Deploy pipeline"
 
-# Deactivate by role name; --role/--scope or --yes required
-# Permanent and inherited assignments are skipped automatically
+# Deactivate: --role, --scope or --yes is required
 pim deactivate --headless --role Reader
 
-# Deactivate all eligible (use with care)
+# Deactivate every active role that pim can deactivate
 pim deactivate --headless --yes
 
-# Active roles as JSON; eligible roles are not in the output, see pim search
+# Active roles as JSON. For eligible subscriptions, use pim search
 pim status --headless --output json
 ```
 
-Exit code `0` on success, `1` on error. A request that waits for approval is a success.
+`pim deactivate` skips permanent and inherited assignments.
 
-`pim activate` prints one line for each scope. All of these exit `0`, so read the line when a script needs the access at once:
+The exit code is `0` on success and `1` on error. `pim activate` prints one line for each role and scope. All of these lines exit `0`, so read the line when a script needs the access at once:
 
 | Line starts with | Meaning |
 |---|---|
@@ -146,17 +131,17 @@ Exit code `0` on success, `1` on error. A request that waits for approval is a s
 | `Already requested, no change` | an earlier request is still open |
 | `Requested, unknown Azure status "..."` | Azure accepted the request with a status that pim does not know |
 
-A request that Azure denies, cancels or fails exits `1`. After an activation, pim reminds you (headless on stderr, the TUI in its summary) to run `az account list --refresh` if the `az` CLI does not show the new access. It can take a few minutes.
+A request that Azure denies, cancels or fails exits `1`.
 
 ## 🚩 Flags
 
-pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only" on any other command.
+pim checks the values of `--time` and `--output` on every command except `update`, then ignores a flag that the command does not use. It refuses a flag marked "only" on every other command.
 
 | Flag | Used by | Meaning |
 |---|---|---|
 | `--role`, `-r <name>` | `activate`, `deactivate --headless` | role name; repeat for more roles |
 | `--scope <scope>` | `activate`, `deactivate --headless` | target scope; repeat for more scopes. See [the matching policy](#-matching-policy-for---role-and---scope) |
-| `--time`, `-t <duration>` | `activate` | `30m` to `24h`. See [Duration format](#%EF%B8%8F-duration-format) |
+| `--time`, `-t <duration>` | `activate` | `30m` to `24h`; the default is `default_duration` in `config.toml`, else `1h`. See [Duration format](#%EF%B8%8F-duration-format) |
 | `--justification`, `-j <text>` | `activate` | reason for the activation |
 | `--yes`, `-y` | `activate`, `deactivate --headless` | `activate`: submit without the confirm step. `deactivate --headless`: deactivate all when no filter is set |
 | `--headless` | `activate`, `deactivate`, `status` | run without the TUI |
@@ -175,21 +160,22 @@ Short command names: `a` (activate), `d`, `off`, `deact` (deactivate), `s`, `st`
 
 ### 🔍 pim search
 
-Discover eligible subscriptions before activating. Use `--output toml` to generate a paste-ready `config.toml` favorite entry with the correct ARM scope already filled in.
+`pim search` lists the subscriptions you are eligible for, directly or through a management group. The query matches a name or GUID: an exact match wins over a partial match.
 
 ```sh
-pim search my-subscription --output toml   # get paste-ready config blocks
-pim search my-subscription                  # find the subscription first
-pim search --output toml                    # get all eligible roles
+pim search my-subscription                 # table with GUID, management group and roles
+pim search --mg my-mgmt-group              # only this management group
+pim search my-subscription --output toml   # favorites for config.toml
 ```
 
-The `--output toml` format produces one `[[favorites]]` block per eligible role with all required fields pre-filled. Copy the block, add `duration`, `justification`, and `key` — never write `schedule_id` or `eligibility_scope` by hand.
+- Eligibilities at a resource group are not in the result. `pim status` shows them.
+- pim skips a management group that it cannot read, and prints a warning to stderr.
 
 ### 🔍 Matching policy for `--role` and `--scope`
 
 **`--role`**: an exact name wins. If no name is exact, a substring that matches one role name works. A substring that matches several role names is an error that lists them. In `pim activate --headless`, each `--role` must cover at least one of the named scopes, or nothing activates.
 
-**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope your eligibility sits at. It uses a wider scope only when you allow it, see [When Azure refuses a resource group](#-when-azure-refuses-a-resource-group). Each `--scope` must be one of:
+**`--scope` in `pim activate --headless`**: pim requests exactly the scope you name, not the wider scope of your eligibility. Each `--scope` must be one of:
 
 | Value | Named scope |
 |---|---|
@@ -199,6 +185,7 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 | Exact display name of a scope you are eligible at | that scope |
 
 - A partial name never activates. The command exits `1` and lists the exact candidates.
+- A bare GUID always means a subscription. For a management group with a GUID as its ID, use the ARM path.
 - A name shared by several scopes is an error. Use the ARM path.
 - One `--scope` that matches nothing fails the whole command, and nothing activates.
 - A resource group or resource needs an eligibility at its subscription or below. If only a management group eligibility could cover it, the command fails and names the subscription to use instead.
@@ -211,27 +198,27 @@ The `--output toml` format produces one `[[favorites]]` block per eligible role 
 - A partial `--scope` name filters the role list and shows a notice. You pick the role, then the scope in the scope tree.
 - A `--scope` that no role covers shows a notice, and the wizard goes no further with that scope.
 - If several management groups grant the role, pick one in the list. The target stays the subscription you named.
-- With `--yes`, a `--scope` that the headless rules refuse activates nothing. pim prints the error and exits `1`. A dashboard shortcut (1-9) shows the same error on the dashboard.
+- With `--yes`, a `--scope` that the headless rules refuse activates nothing. pim prints the error and exits `1`. A dashboard shortcut shows the same error on the dashboard.
 - A favorite or recent entry uses its own role, scope, duration and justification, not the flags. The wizard asks for a field that the entry leaves blank.
 - The scope tree follows the same rules. A resource group that only a management group eligibility could cover shows an error, and you pick its subscription instead.
 - If Azure refuses a resource group, the wizard asks before it uses the whole subscription. `--yes` does not answer that question.
 
 ### 🚧 When Azure refuses a resource group
 
-Azure can refuse an activation at a resource group, or at a resource in one, because you have no read access there before the role is active. If you can, activate `Reader` on the subscription first: in our test, Azure then accepted the resource group. pim never retries at the subscription by itself.
+Azure can refuse an activation at a resource group, or at a resource in one. You often have no read access there before the role is active. If you can, activate `Reader` on the subscription first, and then retry the resource group. pim never retries at the subscription by itself.
 
 - **Headless**: the command fails, names the refused scope and the subscription, and exits `1`. Add `--allow-widen` to activate at the whole subscription in that case. pim then prints `widened: requested <resource group>, activated at <subscription>` to stderr. If Azure did not activate the role at once, the line shows the outcome from the table above instead of `activated`.
 - **TUI**: the wizard asks `Activate on the whole subscription <subscription>? y/N`. Only `y` activates. `n`, Enter, Esc or `q` mark the activation as failed; other keys are ignored.
 
-`--allow-widen` is valid only for `pim activate --headless`. Recent activations record the scope that pim activated.
+Recent activations record the scope that pim activated.
 
 ## 🐚 Shell completions
 
 ```sh
-# bash — add to ~/.bashrc
+# bash: add to ~/.bashrc (needs the bash-completion package)
 source <(pim completion bash)
 
-# zsh — add to ~/.zshrc
+# zsh: add to ~/.zshrc, after compinit
 source <(pim completion zsh)
 
 # fish
@@ -248,45 +235,47 @@ pim completion fish > ~/.config/fish/completions/pim.fish
 
 ## 🔐 Authentication
 
-Uses the existing `az login` / `Connect-AzAccount` session automatically.  
-Set `PIM_ALLOW_DEVICE_LOGIN=true` (or `1` / `yes`) to allow interactive device code fallback when no cached credential is found.
+pim uses your `az login` session, else your `Connect-AzAccount` session. It never writes a token to disk.
+
+| Variable | Effect |
+|---|---|
+| `AZURE_TENANT_ID` | sign in to this tenant, not to the default tenant of the session |
+| `PIM_ALLOW_DEVICE_LOGIN` | `true`, `1` or `yes` allows a device code sign-in when no session works |
 
 ## 🩺 Troubleshooting
 
 - **`az` does not show the new access.** Run `az account list --refresh`. New access can take a few minutes.
 - **The Azure error names `MfaRule`.** The role needs multifactor authentication. Sign in again with it (`az logout`, then `az login`), and retry.
 - **The role needs a Conditional Access authentication context.** pim cannot start the extra sign-in that Azure then asks for. Activate the role in the Azure portal.
-- **A group membership is missing.** pim lists Azure resource roles only. It does not support PIM for Groups or Microsoft Entra roles.
+- **A group membership or a Microsoft Entra role is missing.** pim supports Azure resource roles only.
 - **A `--scope` name is refused.** Only an exact name activates. Get the GUID from `pim search`.
+- **`pim search` waits a long time for a management group.** Each group can take 45 seconds. Set a shorter limit, for example `PIM_MG_NODE_TIMEOUT=15s`.
 
 ## ⚙️ Configuration
 
-State is stored in the platform config directory. `--config-dir` overrides it:
+pim keeps two files in its config directory. `--config-dir` sets another directory.
 
 | Platform | Path |
 |---|---|
-| Linux / macOS | `$XDG_CONFIG_HOME/pim` (defaults to `~/.config/pim`) |
-| Windows | `%APPDATA%\pim` (e.g. `C:\Users\<name>\AppData\Roaming\pim`) |
+| Linux | `$XDG_CONFIG_HOME/pim`, else `~/.config/pim` |
+| macOS | `~/Library/Application Support/pim` |
+| Windows | `%APPDATA%\pim` |
 
-| File | Purpose |
+| File | Content |
 |---|---|
-| `config.toml` | Hand-editable preferences and favorites |
-| `state.toml` | Auto-managed: recent justifications and recent activations |
+| `config.toml` | your preferences and favorites |
+| `state.toml` | recent justifications and activations; pim manages this file |
 
-**Recommended workflow to build `config.toml`:**
-1. `pim search <name>` — find the subscription
-2. `pim search <name> --output toml` — get paste-ready `[[favorites]]` blocks
-3. Fill in `duration`, `justification`, and `key`
-4. Paste into `config.toml`
+### ⭐ Favorites
 
-Example `config.toml`:
+1. Run `pim search <name> --output toml`. It prints one `[[favorites]]` block for each subscription and role.
+2. Paste the blocks that you want into `config.toml`.
+3. Set `duration`, `justification` and `key`. Do not change `schedule_id` or `eligibility_scope`.
 
 ```toml
 [preferences]
 default_duration = "2h"
 
-# Generated by: pim search my-subscription --output toml
-# Fill in: duration, justification, key
 [[favorites]]
 label             = "Contributor @ my-subscription"
 role              = "Contributor"
@@ -296,7 +285,7 @@ duration          = "1h"
 justification     = "Daily access"
 key               = 1
 
-# MG-inherited role — eligibility_scope appears when the role is granted at a management group
+# A role that you hold through a management group also has eligibility_scope
 [[favorites]]
 label             = "Reader @ my-subscription"
 role              = "Reader"
@@ -308,60 +297,21 @@ justification     = "Read-only investigation"
 key               = 2
 ```
 
-> **Never write `schedule_id` or `eligibility_scope` by hand.** Run `pim search <name> --output toml` to get the correct block for any role. Add `duration`, `justification`, and `key` — those are the only three fields you fill in yourself.
->
-> `scope` and `schedule_id` are always both present even when they reference the same subscription — they serve different purposes: `scope` is the activation target (PUT URL), `schedule_id` identifies the eligibility (request body). The tool always emits both correctly.
->
-> `eligibility_scope` appears only for roles inherited from a management group. The tool includes it automatically when needed — you do not decide.
+- `scope` is where pim activates the role. `schedule_id` names the eligibility that allows it.
+- Give each favorite its own `label`. pim uses the label to save and delete a favorite.
+- The dashboard key activates a favorite at once when `role`, `scope`, `duration` and `justification` are set. The result shows on the dashboard.
+- For a favorite with a missing field, the dashboard key shows an error. Press `f` and select the favorite: the wizard then asks for the field.
+- The favorites screen (`f`) rewrites `config.toml` when you save, and drops your comments.
 
-`label` is required. When `role`, `scope`, `duration`, and `justification` are all set, pressing the shortcut key activates immediately with no prompts and returns to the dashboard with a result notice. If any field is missing the shortcut shows an error notice — open the favorite in the favorites editor (`f`) and activate from there; the wizard will stop at the first missing field.
+### 🕐 Recent activations
 
-### Recent activations
-
-Press `R` from the dashboard to open the recent activations screen. It shows the last 10 **successful** activations (role, scope, duration, time ago, justification). A request that waits for approval, or a role that was already active, is not in the list. Press `Enter` on any row to open the activation wizard pre-filled with those details. The wizard targets the recorded scope, even when the role is inherited from a management group. Press `esc` or `q` to return to the dashboard.
+Press `R` on the dashboard to see the last 10 activations that gave access. Press Enter on a row to open the wizard with the same role, scope, duration and justification. A request that waits for approval, or a role that was already active, is not in the list.
 
 ## 🛠️ Development
 
-### Prerequisites
-
-- [Go](https://go.dev/dl/) 1.27.5+
-- [Task](https://taskfile.dev/) (task runner)
-- [GoReleaser](https://goreleaser.com/) (releases only)
-
-The quickest way to install all tools at once (Linux, macOS, WSL):
-
-```sh
-# Install mise (https://mise.jdx.dev/)
-curl https://mise.run | sh
-
-# Install all declared tools from .mise.toml
-mise install
-```
-
-Or install each tool manually via their respective docs.
-
-### Common tasks
-
-```sh
-task build    # build binary for current platform
-task test     # go test -race ./...
-task fmt      # go fmt ./...
-task install  # build + install to ~/.local/bin
-task clean    # remove build artefacts
-```
-
-## 📤 Release
-
-```sh
-task release:dev      # pre-release from a branch that is not main; computes the tag
-task release:stable   # stable release from an up-to-date main; asks for the tag
-```
-
-Do not push a `v*` tag by hand. The tasks run the tests and the check for sensitive identifiers before they push the tag.
-
-GoReleaser then builds archives for Linux, macOS and Windows (amd64 and arm64). It writes the release notes from the commits.
+Build from source with [Go](https://go.dev/dl/) (version in `go.mod`) and [Task](https://taskfile.dev/): `task install`. [AGENTS.md](AGENTS.md) holds the conventions, the tasks and the release steps.
 
 ## ⚠️ Disclaimer
 
-Use at your own risk. The author is not responsible for any impact caused by its usage.  
+Use at your own risk. The author is not responsible for any impact caused by its usage.
 AI tooling (GitHub Copilot) assisted with portions of the implementation, reviews, and documentation.
