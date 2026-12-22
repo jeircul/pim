@@ -205,12 +205,11 @@ func (s *Store) RecentActivations() []RecentActivation {
 func (s *Store) AddRecentActivation(a RecentActivation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := strings.ToLower(a.Role) + "|" + strings.ToLower(a.Scope) + "|" + strings.ToLower(a.Duration)
+	key := recentKey(a)
 	out := make([]RecentActivation, 0, maxRecentActs)
 	out = append(out, a)
 	for _, existing := range s.State.RecentActivations {
-		k := strings.ToLower(existing.Role) + "|" + strings.ToLower(existing.Scope) + "|" + strings.ToLower(existing.Duration)
-		if k == key {
+		if recentKey(existing) == key {
 			continue
 		}
 		out = append(out, existing)
@@ -219,6 +218,14 @@ func (s *Store) AddRecentActivation(a RecentActivation) {
 		}
 	}
 	s.State.RecentActivations = out
+}
+
+func recentKey(a RecentActivation) string {
+	dur := strings.ToLower(a.Duration)
+	if minutes, err := azure.ParseDurationMinutes(a.Duration); err == nil {
+		dur = azure.HumanDuration(minutes)
+	}
+	return strings.ToLower(a.Role) + "|" + strings.ToLower(a.Scope) + "|" + dur
 }
 
 // FavoriteByKey returns the favorite assigned to a number key (1-9).

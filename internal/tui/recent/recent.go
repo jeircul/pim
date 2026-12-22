@@ -61,14 +61,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 				if scopeLabel == "" {
 					scopeLabel = a.Scope
 				}
-				reactivateScope := a.EligibilityScope
-				if reactivateScope == "" {
-					reactivateScope = a.Scope
-				}
 				fav := state.Favorite{
 					Label:            a.Role + " @ " + scopeLabel,
 					Role:             a.Role,
-					Scope:            reactivateScope,
+					Scope:            a.Scope,
 					EligibilityScope: a.EligibilityScope,
 					ScheduleID:       a.ScheduleID,
 					Duration:         a.Duration,

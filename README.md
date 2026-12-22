@@ -220,7 +220,7 @@ key               = 2
 
 ### Recent activations
 
-Press `R` from the dashboard to open the recent activations screen. It shows the last 10 **successful** activations (role, scope, duration, time ago, justification). Recent activations store the original eligibility scope so re-activation is as precise as using an MG ARM path directly in a favorite. Press `Enter` on any row to open the activation wizard pre-filled with those details. Press `esc` or `q` to return to the dashboard.
+Press `R` from the dashboard to open the recent activations screen. It shows the last 10 **successful** activations (role, scope, duration, time ago, justification). Press `Enter` on any row to open the activation wizard pre-filled with those details. The wizard targets the recorded scope, even when the role is inherited from a management group. Press `esc` or `q` to return to the dashboard.
 
 ## 🛠️ Development
 

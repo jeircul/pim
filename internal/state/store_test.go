@@ -158,6 +158,20 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestAddRecentActivationDedupesISODuration(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.AddRecentActivation(RecentActivation{Role: "Reader", Scope: "/subscriptions/aaa", Duration: "PT1H30M"})
+	s.AddRecentActivation(RecentActivation{Role: "Reader", Scope: "/subscriptions/aaa", Duration: "1h30m"})
+
+	acts := s.RecentActivations()
+	if len(acts) != 1 || acts[0].Duration != "1h30m" {
+		t.Fatalf("expected one entry with 1h30m, got %+v", acts)
+	}
+}
+
 func TestAddRecentActivation(t *testing.T) {
 	dir := t.TempDir()
 	s, err := New(dir)

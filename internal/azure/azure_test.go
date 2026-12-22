@@ -111,6 +111,28 @@ func TestTimeRemaining(t *testing.T) {
 	}
 }
 
+func TestHumanDurationRoundTrip(t *testing.T) {
+	tests := []struct {
+		minutes int
+		want    string
+	}{
+		{30, "30m"},
+		{60, "1h"},
+		{90, "1h30m"},
+		{480, "8h"},
+	}
+	for _, tc := range tests {
+		got := HumanDuration(tc.minutes)
+		if got != tc.want {
+			t.Errorf("HumanDuration(%d) = %q, want %q", tc.minutes, got, tc.want)
+		}
+		back, err := ParseDurationMinutes(got)
+		if err != nil || back != tc.minutes {
+			t.Errorf("ParseDurationMinutes(%q) = %d, %v, want %d", got, back, err, tc.minutes)
+		}
+	}
+}
+
 func TestParseDurationMinutes(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -129,6 +151,13 @@ func TestParseDurationMinutes(t *testing.T) {
 		{"eight hours max", "8h", 480, false},
 		{"over max clamped", "9h", 480, false},
 		{"below min clamped", "10m", 30, false},
+		{"iso minutes", "PT30M", 30, false},
+		{"iso hours", "PT1H", 60, false},
+		{"iso combined", "PT1H30M", 90, false},
+		{"iso lowercase", "pt2h30m", 150, false},
+		{"iso prefix only", "PT", 0, true},
+		{"iso negative", "PT-1H", 0, true},
+		{"iso trailing garbage", "PT1HX", 0, true},
 		{"empty", "", 0, true},
 		{"garbage", "garbage", 0, true},
 		{"trailing garbage m", "30mph", 0, true},
