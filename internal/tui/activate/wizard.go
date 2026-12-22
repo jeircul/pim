@@ -157,7 +157,7 @@ func (w Wizard) Update(msg tea.Msg) (Wizard, tea.Cmd) {
 				ScopeDisplay:     azure.DefaultScopeDisplay(r.Scope, ""),
 				EligibilityScope: r.EligibilityScope,
 				ScheduleID:       r.ScheduleID,
-				Duration:         azure.FormatDuration(w.lastMinutes),
+				Duration:         azure.HumanDuration(w.lastMinutes),
 				Justification:    w.lastJustification,
 				ActivatedAt:      time.Now(),
 			})

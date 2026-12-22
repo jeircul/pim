@@ -36,13 +36,20 @@ func FormatDuration(minutes int) string {
 	}
 }
 
-// ParseDurationMinutes parses a human duration string (1h, 30m, 1h30m, 1.5h) into minutes.
+// HumanDuration converts minutes to the short form (1h30m).
+func HumanDuration(minutes int) string {
+	return strings.ToLower(strings.TrimPrefix(FormatDuration(minutes), "PT"))
+}
+
+// ParseDurationMinutes parses a human duration string (1h, 30m, 1h30m, 1.5h)
+// or its ISO 8601 form (PT1H, PT30M, PT1H30M) into minutes.
 // Input is case-insensitive. Negative values are rejected.
 func ParseDurationMinutes(s string) (int, error) {
 	if s == "" {
 		return 0, fmt.Errorf("empty duration")
 	}
-	s = strings.ToLower(strings.TrimSpace(s))
+	raw := s
+	s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "pt")
 
 	// "XhYm" — must end exactly after the 'm'
 	if hPart, rest, ok := strings.Cut(s, "h"); ok && strings.HasSuffix(rest, "m") {
@@ -85,5 +92,5 @@ func ParseDurationMinutes(s string) (int, error) {
 		}
 	}
 
-	return 0, fmt.Errorf("unrecognised duration %q; expected a duration like 30m, 1h, 1h30m, or 1.5h", s)
+	return 0, fmt.Errorf("unrecognised duration %q; expected a duration like 30m, 1h, 1h30m, or 1.5h", raw)
 }

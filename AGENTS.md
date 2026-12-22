@@ -121,7 +121,7 @@ Full API reference: `.agents/skills/golang/references/azure-pim-api.md`.
   3. Scope child-of narrowing (`ScopeIsChildOf` / `ScopeMatches`) — narrows to single match
   4. Single-MG-candidate trust — only when exactly one MG-scoped match and a bare sub GUID filter
   5. Fall through → manual role list (safe default for ambiguous cases)
-- `RecentActivation.EligibilityScope` stores the ARM eligibility path at activation time. Re-activation from the Recent screen prefers this over `Scope` so the wizard matches the original role precisely.
+- `RecentActivation.EligibilityScope` stores the ARM eligibility path at activation time. Re-activation from the Recent screen uses it, after `ScheduleID`, only to pick the role. The target is always the recorded `Scope`.
 - `pim search --output toml` generates paste-ready `[[favorites]]` blocks with `scope`, `eligibility_scope` (MG-inherited roles only), and `schedule_id` pre-filled. Users fill in `duration`, `justification`, and `key` only. Never write `schedule_id` or `eligibility_scope` by hand.
 - `Favorite.ScheduleID` is the `EligibilityScheduleID` from the Azure PIM API — the globally-unique key used by `ActivateRole` in `linkedRoleEligibilityScheduleID`. When set, `autoAdvance` selects the matching role by exact ID, bypassing all name/scope heuristics. Falls through to `eligibility_scope` + heuristics when empty (hand-written or pre-`schedule_id` favorites).
 - `scope` and `schedule_id` are always both required even when they reference the same subscription: `scope` is the PUT URL target; `schedule_id` identifies the eligibility schedule in the request body.
@@ -154,8 +154,8 @@ See `.agents/skills/golang/references/mg-search.md` for the full design referenc
 ## Recent behaviour
 
 - `R` from the dashboard opens the recent activations screen (last 10 successful activations).
-- Each entry stores `Role`, `Scope` (resolved target), `EligibilityScope` (ARM eligibility path), `Duration`, `Justification`, `ActivatedAt`.
-- Pressing Enter builds a `Favorite` using `EligibilityScope` as `Scope` when non-empty, falling back to `Scope`. This ensures re-activation is as precise as the original.
+- Each entry stores `Role`, `Scope` (resolved target), `EligibilityScope` (ARM eligibility path), `ScheduleID`, `Duration`, `Justification`, `ActivatedAt`.
+- Pressing Enter builds a `Favorite` with the recorded `Scope` as the target. `ScheduleID` and `EligibilityScope` only pick the role. Using `EligibilityScope` as the target would widen a subscription activation to its management group.
 - Populated from both TUI (`ConfirmDoneMsg`) and headless (`AddRecentActivation` in `run.go`) success paths only — failed activations are never recorded.
 
 ## Skills
