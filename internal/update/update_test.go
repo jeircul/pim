@@ -195,6 +195,10 @@ func TestRunReplacesTheBinary(t *testing.T) {
 	if err := os.Chmod(u.exe, 0o750); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.Stat(u.exe)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out, errOut strings.Builder
 	if err := u.run(t.Context(), &out, &errOut, Options{Current: "1.2.2"}); err != nil {
 		t.Fatal(err)
@@ -205,8 +209,8 @@ func TestRunReplacesTheBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o750 {
-		t.Errorf("mode = %v, want the old mode 0750", info.Mode().Perm())
+	if info.Mode().Perm() != before.Mode().Perm() {
+		t.Errorf("mode = %v, want the old mode %v", info.Mode().Perm(), before.Mode().Perm())
 	}
 	if want := "Updated pim 1.2.2 -> v1.2.3 (" + u.exe + ")\n"; out.String() != want {
 		t.Errorf("output = %q, want %q", out.String(), want)
@@ -399,7 +403,7 @@ func TestRunThroughASymlinkKeepsTheLink(t *testing.T) {
 	_, u := newFixture(t, "linux")
 	target, link := u.exe, filepath.Join(t.TempDir(), "pim")
 	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
+		t.Skipf("cannot create a symlink here: %v", err)
 	}
 	var err error
 	if u.exe, err = resolveExe(link); err != nil {
